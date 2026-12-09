@@ -1,7 +1,7 @@
 // Өрөө санал болгох (PRD §6.2): шинэ ажилтанд шинэ ажилтны өрөөнүүдээс, бусдад тухайн ээлжийн (хос бүлгийн)
 // өрөөнүүдээс сул ортойг; засвартай / идэвхгүй / дүүрсэнийг санал болгохгүй. Тохиргоо — оролтоор (DB).
 import type { IsoDate, OccupantKind, RoomRow } from '../types/db';
-import { pairGroups, type PairedSchedule } from './occupancy';
+import { nightOccupancy, pairGroups, type Occupant, type PairedSchedule } from './occupancy';
 
 export type SuggestRoom = Pick<
   RoomRow,
@@ -18,6 +18,12 @@ export interface SuggestInput {
   schedules: readonly PairedSchedule[];
   /** shift_codes.kind; байхгүй бол 'үндсэн' */
   shiftKinds: Readonly<Record<string, OccupantKind>>;
+  /**
+   * Заавал биш: `date`-ийн stays (өрөөтэй). Өгвөл өрөө бүрт тэр шөнийн дүүргэлтийг (nightOccupancy) тооцож
+   * free_beds = min(эзэмшигчээр тооцсон, room_size − тэр шөнө хонож буй) — хуваариас гадуурх (overtime,
+   * ээлжийн бусаар) хүн ор эзэлнэ (PRD §6.2).
+   */
+  night?: readonly ({ room_no: string } & Occupant)[];
 }
 
 export interface SuggestedRoom {
@@ -51,6 +57,23 @@ export function suggestRooms(input: SuggestInput): SuggestedRoom[] {
   for (const a of input.assignments) latest.set(a.employee_id, a);
   for (const a of latest.values()) holders.set(a.room_no, [...(holders.get(a.room_no) ?? []), a]);
 
+  const nightByRoom = new Map<string, Occupant[]>();
+  for (const o of input.night ?? []) nightByRoom.set(o.room_no, [...(nightByRoom.get(o.room_no) ?? []), o]);
+
+  /** Хуваарьгүй эзэмшигч + хос бүлэг бүрийн ИХ ээлж (nightOccupancy-тай ижил дүрэм: хос ээлжийг нэмэхгүй) */
+  const pairedHolders = (list: ReadonlyArray<{ shift_code: string | null }>) => {
+    let extra = 0;
+    const perShift = new Map<string, number>();
+    for (const h of list) {
+      if (scheduled(h.shift_code)) perShift.set(h.shift_code, (perShift.get(h.shift_code) ?? 0) + 1);
+      else extra++;
+    }
+    const perGroup = new Map<string, number>();
+    for (const [c, n] of perShift) perGroup.set(groups.get(c)!, Math.max(perGroup.get(groups.get(c)!) ?? 0, n));
+    for (const n of perGroup.values()) extra += n;
+    return extra;
+  };
+
   const out: Array<SuggestedRoom & { holdsGroup: boolean }> = [];
   for (const r of input.rooms) {
     if (!r.active || r.under_repair) continue;
@@ -59,7 +82,7 @@ export function suggestRooms(input: SuggestInput): SuggestedRoom[] {
     let holdsGroup = false;
     if (input.new_hire) {
       if (!r.is_new_hire_room) continue;
-      free = r.room_size - list.length;
+      free = r.room_size - pairedHolders(list);
     } else {
       if (r.is_new_hire_room) continue;
       if (r.occupant_kind !== kind) continue;
@@ -71,9 +94,10 @@ export function suggestRooms(input: SuggestInput): SuggestedRoom[] {
         holdsGroup = sched.length > 0;
         free = r.room_size - list.filter((h) => h.shift_code === shift || !scheduled(h.shift_code)).length;
       } else {
-        free = r.room_size - list.length;
+        free = r.room_size - pairedHolders(list);
       }
     }
+    if (input.night) free = Math.min(free, r.room_size - nightOccupancy(nightByRoom.get(r.room_no) ?? [], input.schedules, input.date));
     if (free <= 0) continue;
     out.push({ room_no: r.room_no, free_beds: free, block_no: String(r.block_no), holdsGroup });
   }

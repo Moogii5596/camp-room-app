@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { countDailyCodes, parseAttendanceFile } from '../import';
-import { applyOps, monthRange, type DayStay } from '../schedule';
+import { applyOps, isOnsiteCode, monthRange, projectedCode, type DayStay } from '../schedule';
 import {
   attendanceRowTotals,
   dailySummary,
@@ -148,6 +148,44 @@ describe('дүүргэлт (PRD §6.2)', () => {
     expect(occupancyLevel({ room_size: 4, under_repair: false }, 3)).toBe('сул');
   });
 
+  it('бодит ирцийн файл: шөнийн дүүргэлт хос ээлжийг нийлүүлэхгүй', () => {
+    const res = parseAttendanceFile(readFileSync(resolve(__dirname, '../../../docs/Өрөө бүртгэл.xlsx')));
+    const night = (date: string) => {
+      const byRoom = new Map<string, Occupant[]>();
+      res.rows.forEach((r, i) => {
+        const code = r.days[date];
+        if (code && r.room_no) byRoom.set(r.room_no, [...(byRoom.get(r.room_no) ?? []), { employee_id: i, shift_code: r.shift_code, code }]);
+      });
+      let sum = 0;
+      let onsite = 0;
+      let derived = 0;
+      let bothAD = 0;
+      for (const [, o] of byRoom) {
+        const occ = nightOccupancy(o, SCHEDULES, date);
+        sum += occ;
+        const on = o.filter((x) => isOnsiteCode(x.code));
+        onsite += on.length;
+        // бие даасан тооцоо: хонож буй − Σ хос бүлэг min(хуваариараа кемпт ээлж 1, ээлж 2)
+        const inRot = (c: string) =>
+          on.filter((x) => x.shift_code === c && ['R1', 'R'].includes(projectedCode(SCHEDULES.find((s) => s.shift_code === c)!, date) ?? '')).length;
+        const expected = on.length - Math.min(inRot('A'), inRot('D')) - Math.min(inRot('B'), inRot('C'));
+        expect([o.length, occ]).toEqual([o.length, expected]);
+        derived += expected;
+        if (inRot('A') && inRot('D')) bothAD++;
+      }
+      return { sum, onsite, derived, bothAD };
+    };
+    // 11/18: файлд D-ийн ирэлт (R1) алга → A ба D нэг өрөөнд зэрэг хонохгүй, дүүргэлт = хонож буй хүн
+    const n18 = night('2026-11-18');
+    expect(n18).toEqual({ sum: 283, onsite: 283, derived: 283, bothAD: 0 });
+    // 11/4: A ирсэн (R1) + D явахын өмнөх шөнө (R) — 53 өрөөнд хоёулаа, нийлүүлэхгүй
+    const n04 = night('2026-11-04');
+    expect(n04.sum).toBe(n04.derived);
+    expect(n04.sum).toBe(329);
+    expect(n04.onsite).toBe(434);
+    expect(n04.bothAD).toBe(53);
+  });
+
   it('хазайсан өрөөний анхааруулга', () => {
     const w = skewedRoomWarnings(
       [{ room_no: '101' }, { room_no: '102' }, { room_no: '103' }],
@@ -213,6 +251,38 @@ describe('өрөө санал болгох (PRD §6.2)', () => {
     expect(suggestRooms({ ...base, shift_code: 'NEW', new_hire: true })).toEqual([{ room_no: '826', free_beds: 3, block_no: '8' }]);
   });
 
+  it('night: хуваариас гадуурх (overtime) хонож буй хүн ор эзэлнэ', () => {
+    // 101: эзэмшигч A 2 + D 4 → A-д 2 сул (эзэмшигчээр); 11/19-нд A хуваариар D1 боловч 2 A overtime-оор R
+    const night = [
+      ...Array.from({ length: 2 }, (_, i) => ({ room_no: '101', employee_id: 900 + i, shift_code: 'A', code: 'R' })),
+      ...Array.from({ length: 1 }, (_, i) => ({ room_no: '101', employee_id: 910 + i, shift_code: 'D', code: 'R' })),
+    ];
+    const without = suggestRooms({ ...base, date: '2026-11-19', shift_code: 'A', new_hire: false });
+    expect(without[0]).toMatchObject({ room_no: '101', free_beds: 2 });
+    // тэр шөнө: D 1 (хуваариар) + A 2 (хуваариас гадуур) = 3 → 1 сул
+    const withNight = suggestRooms({ ...base, date: '2026-11-19', shift_code: 'A', new_hire: false, night });
+    expect(withNight[0]).toMatchObject({ room_no: '101', free_beds: 1 });
+  });
+
+  it('хуваарьгүй хүсэгч: хос ээлжийн эзэмшигчийг нэмэхгүй (ИХ-ийг авна)', () => {
+    const r2 = [room('201'), room('202')];
+    let k = 500;
+    const a = (room_no: string, shift: string | null, n: number) =>
+      Array.from({ length: n }, () => ({ employee_id: ++k, shift_code: shift, room_no }));
+    const res = suggestRooms({
+      ...base,
+      rooms: r2,
+      assignments: [...a('201', 'A', 2), ...a('201', 'D', 3), ...a('202', 'A', 1), ...a('202', 'C', 1), ...a('202', 'N', 1)],
+      shift_code: 'N',
+      new_hire: false,
+    });
+    // 201: 4 − max(2,3) = 1; 202: 4 − (A 1 + C 1 өөр бүлэг) − N 1 = 1
+    expect(res.map((x) => [x.room_no, x.free_beds])).toEqual([
+      ['201', 1],
+      ['202', 1],
+    ]);
+  });
+
   it('туслан → occupant_kind таарах', () => {
     expect(suggestRooms({ ...base, shift_code: 'W', new_hire: false }).map((x) => x.room_no)).toEqual(['106']);
   });
@@ -267,6 +337,24 @@ describe('overtime', () => {
     ]);
   });
 
+  it('Лхагва (ээлж солих өдөр) шийдвэр: +7 хоног', () => {
+    expect(overtimeWindow(SCHEDULES, '2026-11-18')).toEqual({ until: '2026-11-25', leave: '2026-11-26' });
+    const stays = [st('2026-11-17', 'R'), st('2026-11-18', 'R')];
+    const after = applyOps(stays, planOvertimeDecision(stays, { decision: 'extend', date: '2026-11-18', schedules: SCHEDULES, source: 'гараар' }).ops);
+    expect(after.at(-2)).toMatchObject({ date: '2026-11-25', code: 'R' });
+    expect(after.at(-1)).toMatchObject({ date: '2026-11-26', code: 'D1', planned: 1 });
+  });
+
+  it('room_no: null өрөөг арчихгүй (өмнөх өрөө), өрөө өгвөл тэр өрөө', () => {
+    const stays = [st('2026-11-11', 'R')];
+    const kept = applyOps(stays, planOvertimeDecision(stays, { decision: 'extend', date: '2026-11-12', schedules: SCHEDULES, source: 'гараар', room_no: null }).ops);
+    expect(kept.every((x) => x.room_no === '101')).toBe(true);
+    const left = applyOps(stays, planOvertimeDecision(stays, { decision: 'leave', date: '2026-11-12', schedules: SCHEDULES, source: 'гараар', room_no: null }).ops);
+    expect(left.at(-1)).toMatchObject({ code: 'D1', room_no: '101' });
+    const moved = applyOps(stays, planOvertimeDecision(stays, { decision: 'extend', date: '2026-11-12', schedules: SCHEDULES, source: 'гараар', room_no: '205' }).ops);
+    expect(moved.filter((x) => x.date >= '2026-11-12').every((x) => x.room_no === '205')).toBe(true);
+  });
+
   it('буух: тэр өдөр D1, хойших R хасагдана', () => {
     const stays = [st('2026-11-18', 'R'), st('2026-11-19', 'R', 'автомат', 1), st('2026-11-20', 'D1', 'автомат', 1)];
     const after = applyOps(stays, planOvertimeDecision(stays, { decision: 'leave', date: '2026-11-19', schedules: SCHEDULES, source: 'гараар' }).ops);
@@ -309,5 +397,27 @@ describe('жолооч (PRD §3)', () => {
         ['2026-11-19', 'D1', '912', 'ээлж солилцоо'],
       ]);
     }
+  });
+
+  it('ижил өдөр дахин ажиллуулахад өөрчлөлтгүй; ижил нэртэй энгийн ажилтныг ашиглахгүй', () => {
+    const day = (date: string, code: string): DayStay => ({ date, code, source: 'ээлж солилцоо', planned: 0, room_no: '912', raw_room: null });
+    const p = planDrivers({
+      date: '2026-11-18',
+      driverTypes,
+      counts: [{ code: 'UB', count: 2 }],
+      existing: [
+        { id: 3, name: 'УБ жолооч 1', surname: null, shift_code: 'BUS', active: 1 },
+        { id: 4, name: 'УБ жолооч 2', surname: null, shift_code: 'A', active: 1 },
+      ],
+      stays: [
+        { employee_id: 3, ...day('2026-11-18', 'R1') },
+        { employee_id: 3, ...day('2026-11-19', 'D1') },
+      ],
+      busShiftCode: 'BUS',
+    });
+    expect(p.per_employee[0]).toEqual({ ref: { employee_id: 3, new_key: null }, plan: { ops: [], skipped: [] } });
+    expect(p.per_employee[1].ref).toEqual({ employee_id: null, new_key: 'UB:2' });
+    expect(p.new_employees.map((e) => e.employee.name)).toEqual(['УБ жолооч 2']);
+    expect(p.reactivate_ids).toEqual([]);
   });
 });

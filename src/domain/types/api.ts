@@ -387,6 +387,8 @@ export interface MovementResult {
   /** ok=false шалтгаан; зарим нь бусдыг тасалдуулахгүй (хэсэгчлэн амжилттай) */
   reason?: 'conflict' | 'over_capacity' | 'not_found' | 'validation';
   stays_written?: number;
+  /** Гараар зассан тул автомат бөглөлт/хасалт хөндөөгүй өдрүүд (PRD §3 дүрэм 4) — UI мэдэгдэнэ */
+  skipped_manual?: IsoDate[];
 }
 export interface BulkMovementResponse extends WriteResult {
   results: MovementResult[];

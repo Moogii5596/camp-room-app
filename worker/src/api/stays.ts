@@ -278,7 +278,12 @@ async function bulkMovement(
     } else occ.delete(id);
 
     writes.push(...stayOpsToWrites(id, plan.ops));
-    results.push({ employee_id: id, ok: true, stays_written: plan.ops.length });
+    results.push({
+      employee_id: id,
+      ok: true,
+      stays_written: plan.ops.length,
+      ...(plan.skipped.length ? { skipped_manual: plan.skipped.map((s) => s.date) } : {}),
+    });
   }
 
   const tx = new Tx(db, { device: deviceOf(body), source: 'app' });

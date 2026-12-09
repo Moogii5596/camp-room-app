@@ -97,14 +97,14 @@ async function setStays(db: D1Database, id: number, body: SetStaysRequest): Prom
     db.prepare('SELECT * FROM employees WHERE id = ?1').bind(id),
     db.prepare('SELECT * FROM stays WHERE employee_id = ?1 AND date BETWEEN ?2 AND ?3 ORDER BY date').bind(id, addDays(minDate, -60), maxDate),
     db.prepare('SELECT code FROM stay_codes'),
-    db.prepare('SELECT room_no FROM rooms WHERE room_no IN (SELECT value FROM json_each(?1))').bind(JSON.stringify(roomNos)),
+    db.prepare('SELECT * FROM rooms WHERE room_no IN (SELECT value FROM json_each(?1))').bind(JSON.stringify(roomNos)),
   ]);
   if (!rows<EmployeeRow>(empR)[0]) throw new ApiError('not_found', 'Ажилтан олдсонгүй.');
   const codes = new Set(rows<{ code: string }>(codesR).map((c) => c.code));
-  const rooms = new Set(rows<{ room_no: string }>(roomsR).map((r) => r.room_no));
+  const rooms = new Map(rows<RoomRow>(roomsR).map((r) => [r.room_no, r]));
   for (const d of days) {
     if (d.code !== null && !codes.has(d.code)) throw invalid(`Код ${d.code} бүртгэлгүй (${d.date}).`, { date: d.date, code: d.code });
-    if (d.room_no && !rooms.has(d.room_no)) throw invalid(`Өрөө ${d.room_no} бүртгэлгүй.`, { room_no: d.room_no });
+    if (d.room_no) assertUsableRoom(rooms.get(d.room_no), d.room_no);
   }
 
   const existing = new Map(rows<StayRow>(staysR).map((s) => [s.date, s]));
@@ -223,7 +223,8 @@ async function bulkMovement(
     const code = m.code ?? body.code;
     let room: string | undefined;
     if (m.room_no !== undefined && m.room_no !== null && m.room_no !== '') {
-      if (typeof m.room_no !== 'string' || !rooms.has(m.room_no.trim())) {
+      const rr = typeof m.room_no === 'string' ? rooms.get(m.room_no.trim()) : undefined;
+      if (!rr || !rr.active || rr.under_repair) {
         fail('validation');
         continue;
       }
@@ -307,12 +308,13 @@ async function roomMove(db: D1Database, body: RoomMoveRequest): Promise<RoomMove
   const stays = rows<StayRow>(staysR);
   const affected = stays.filter((s) => s.room_no !== new_room_no);
 
+  const newest = affected.reduce<StayRow | null>((b, s) => (!b || s.updated_at > b.updated_at ? s : b), null);
   await throwConflicts(
     db,
     [
       staleCheck(latestRow(affected), body.expected_updated_at, {
         employee_id,
-        date: from_date,
+        date: newest?.date ?? from_date,
         field: 'room_no',
         server_value: stays.find((s) => s.date === from_date)?.room_no ?? affected[0]?.room_no ?? null,
         your_value: new_room_no,

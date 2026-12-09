@@ -7,21 +7,31 @@
 //    Ээлж нь хуваарьгүй (NEW, N, …) бол тэр өдөр хуваариараа ирж буй ээлжийн явах өдрөөр. Явах өдрийн D1-ийг
 //    тавихгүй — «out» файлаар орно.
 //  - D1/D2/D3 (out): тэр өдөр тэр код; хойших дараалсан R-ийг хасна.
-//  - OVERTIME: тэр өдрөөс дараагийн ээлж солих (ирэх) өдөр хүртэл R, түүний дараах явах өдөр D1 (planned).
+//  - OVERTIME: тэр өдрөөс дараагийн ээлж солих (ирэх) өдөр хүртэл (орно) R; түүний дараах явах өдөр D1 —
+//    StayPlanner.extend үүнийг үүсгэдэггүй тул planned=1 (төлөвлөсөн) явалт гэж тусад нь нэмнэ; дараагийн
+//    солилцоогоор баталгаажих эсвэл сунгах/буухыг асууна.
 //  - Өрөө бөглөсөн → тэр өрөөнд; хоосон → өмнөх өрөөндөө; шинэ ажилтан өрөөгүй → «Өрөөгүй ажилтан» (room_no=null).
-//  - Гараар (source='гараар') зассан өдрийг дарахгүй → manual_edit_differs зөрчил (overwrite_manual_rows-оор дарна).
+//  - Гараар (source='гараар') зассан өдрийг дарахгүй (StayPlanner — нэг газар) → manual_edit_differs зөрчил
+//    (overwrite_manual_rows-оор дарна).
 //  - Утас, хэлтсийг ажилтанд шинэчилнэ; ID-гүй ажилтанд жинхэнэ ID орвол онооно.
-import type { ImportConflictKind, ImportDiffRow, IsoDate, ParsedShiftChangeRow } from '../types/api';
-import type { EmployeeRow, NewEmployee, RoomRow, ShiftChangeKind, ShiftCodeRow, StayRow } from '../types/db';
+// Мөчлөг, R бөглөх/хасах = `src/domain/schedule` (StayPlanner); ID/нэр = `src/domain/import`.
+import { empCodeKey } from '../import';
 import {
-  arrivingShiftOn,
-  nextAnyDeparture,
+  AUTO,
+  departureForArrival,
+  isArrivalCode,
+  isDepartureCode,
+  nextChangeDay,
   nextDeparture,
-  nextShiftChangeDay,
-  type CycleSchedule,
-} from './cycle';
+  shiftsArrivingOn,
+  StayPlanner,
+  type DayStay as PlannerDay,
+  type ShiftSchedule,
+} from '../schedule';
+import type { ImportConflictKind, ImportDiffRow, IsoDate, ParsedShiftChangeRow } from '../types/api';
+import type { EmployeeRow, NewEmployee, RoomRow, ShiftChangeKind, ShiftCodeRow, StayRow, StaySource } from '../types/db';
 import { matchShiftChangeRows, type MatchResult } from './match';
-import { addDays, empCodeKey, normalizeNote, noteKind } from './normalize';
+import { normalizeNote, noteKind } from './normalize';
 
 export const SHIFT_CHANGE_SOURCE = 'ээлж солилцоо' as const;
 
@@ -35,7 +45,8 @@ type DayStay = Omit<PlanStay, 'employee_id' | 'date'>;
 export interface ShiftChangePlanInput {
   rows: readonly ParsedShiftChangeRow[];
   employees: readonly PlanEmployee[];
-  schedules: readonly CycleSchedule[];
+  /** shift_schedule (тохиргоо) — ээлж солих өдрийг (Лхагва) эндээс, кодод хатуу бичихгүй */
+  schedules: readonly ShiftSchedule[];
   shiftCodes: readonly Pick<ShiftCodeRow, 'code' | 'has_schedule' | 'active'>[];
   rooms: readonly Pick<RoomRow, 'room_no' | 'active'>[];
   /** Холбогдох ажилтнуудын одоогийн stays (файлын огнооноос ~45 хоног өмнө — ~60 хоног хойш) */
@@ -45,11 +56,13 @@ export interface ShiftChangePlanInput {
   driverTypes?: readonly { active: 0 | 1 }[];
   /** Хэрэглэгч «дарах» гэж шийдсэн мөрүүд: гараар зассан өдрийг ч дарна */
   overwrite_manual_rows?: readonly number[];
-  /** Урьдчилан тооцсон тааруулалт (заавал биш; хэрэглэгч сонгосон employee_id-тай) */
+  /** Урьдчилан тооцсон тааруулалт (заавал биш) */
   match?: MatchResult;
+  /** `choose_employee` шийдвэр: ambiguous мөрийг хэрэглэгчийн сонгосон ажилтантай холбоно */
+  chosen_employees?: readonly { src_row: number; employee_id: number }[];
 }
 
-export type ShiftChangeConflictKind = ImportConflictKind | 'ambiguous_name' | 'bad_date' | 'missing_name';
+export type ShiftChangeConflictKind = ImportConflictKind | 'bad_date' | 'missing_name';
 
 export interface ShiftChangeConflict {
   src_row: number;
@@ -58,7 +71,7 @@ export interface ShiftChangeConflict {
   date?: IsoDate;
   employee_id?: number;
   related_rows?: number[];
-  candidates?: number[];
+  candidates?: Array<{ employee_id: number; label: string }>;
 }
 
 /** Ажилтны лавлагаа: байгаа (employee_id) эсвэл энэ импортоор шинээр үүсэх (new_key). */
@@ -89,7 +102,7 @@ export interface ShiftChangeEventPlan extends EmployeeRef {
   note: string;
 }
 
-export type StayOp =
+export type ShiftChangeStayOp =
   | (EmployeeRef & {
       op: 'upsert';
       src_row: number;
@@ -98,7 +111,8 @@ export type StayOp =
       room_no: string | null;
       raw_room: string | null;
       planned: 0 | 1;
-      source: typeof SHIFT_CHANGE_SOURCE;
+      /** Файлын код (R1, D1, OVERTIME-ийн эхний өдөр) = 'ээлж солилцоо'; бөглөсөн R / төлөвлөсөн D1 = 'автомат' */
+      source: StaySource;
       old: DayStay | null;
     })
   | (EmployeeRef & { op: 'delete'; src_row: number; date: IsoDate; old: DayStay });
@@ -107,7 +121,7 @@ export interface ShiftChangePlan {
   new_employees: NewEmployeePlan[];
   employee_patches: EmployeePatchPlan[];
   events: ShiftChangeEventPlan[];
-  stay_ops: StayOp[];
+  stay_ops: ShiftChangeStayOp[];
   conflicts: ShiftChangeConflict[];
   warnings: string[];
   diff: ImportDiffRow[];
@@ -132,7 +146,9 @@ export function planShiftChange(input: ShiftChangePlanInput): ShiftChangePlan {
   const overwriteRows = new Set(input.overwrite_manual_rows ?? []);
   const match = input.match ?? matchShiftChangeRows(rows, employees);
   const matchByRow = new Map(match.matches.map((m) => [m.src_row, m]));
-  for (const c of match.conflicts) conflicts.push({ ...c });
+  const chosen = new Map((input.chosen_employees ?? []).filter((c) => empById.has(c.employee_id)).map((c) => [c.src_row, c.employee_id]));
+  for (const [src_row, employee_id] of chosen) matchByRow.set(src_row, { src_row, employee_id, new_key: null, by: 'id' });
+  for (const c of match.conflicts) if (!chosen.has(c.src_row)) conflicts.push({ ...c });
 
   // ── 1. Мөр бүрийг шалгаж, ажилтнаар бүлэглэнэ ──
   interface ValidRow {
@@ -261,63 +277,43 @@ export function planShiftChange(input: ShiftChangePlanInput): ShiftChangePlan {
     if (Object.keys(patch).length) employee_patches.push({ employee_id: emp.id, src_row, patch, old });
   }
 
-  // ── 3. Өдрийн кодууд ──
+  // ── 3. Өдрийн кодууд — StayPlanner (src/domain/schedule) дээр ──
   const staysByEmp = new Map<number, Map<IsoDate, DayStay>>();
   for (const s of input.stays) {
     const m = staysByEmp.get(s.employee_id) ?? new Map<IsoDate, DayStay>();
     m.set(s.date, { room_no: s.room_no, raw_room: s.raw_room, code: s.code, source: s.source, planned: s.planned });
     staysByEmp.set(s.employee_id, m);
   }
-  const stay_ops: StayOp[] = [];
-  const manualSeen = new Set<string>();
+  const stay_ops: ShiftChangeStayOp[] = [];
+  /** Ээлж солих (аль нэг ээлж ирэх) өдрийн дараах хамгийн ойрын явах өдөр — overtime-ийн төлөвлөсөн D1 */
+  const nextAnyDeparture = (after: IsoDate): IsoDate | null =>
+    schedules.map((s) => nextDeparture(s, after)).sort()[0] ?? null;
 
   for (const [, list] of groups) {
     const ref = list[0].ref;
     const emp = ref.employee_id !== null ? empById.get(ref.employee_id) : undefined;
     const orig = (ref.employee_id !== null && staysByEmp.get(ref.employee_id)) || new Map<IsoDate, DayStay>();
-    const work = new Map(orig);
-    const touched = new Map<IsoDate, number>();
+    const planner = new StayPlanner([...orig].map(([date, s]) => ({ date, ...s, raw_room: s.raw_room ?? null })));
     const who = emp ? label(emp) : label(list[0].row);
+    const touched = new Map<IsoDate, number>();
+    const skippedSeen = new Set<IsoDate>();
 
-    const lastRoomBefore = (d: IsoDate): string | null => {
-      let best: IsoDate | null = null;
-      let room: string | null = null;
-      for (const [date, s] of work) {
-        if (date < d && s.room_no && (best === null || date > best)) {
-          best = date;
-          room = s.room_no;
-        }
-      }
-      return room;
-    };
-    const manualBlocked = (d: IsoDate, src_row: number, cur: DayStay, next: string | null): boolean => {
-      if (cur.source !== 'гараар' || overwriteRows.has(src_row)) return false;
-      const k = `${ref.employee_id ?? ref.new_key}|${d}`;
-      if (!manualSeen.has(k)) {
-        manualSeen.add(k);
+    /** Нэг мөрийн үйлдлийг хэрэглээд өөрчлөгдсөн өдрүүдийг тэр мөрт, гараар зассанаас алгассаныг зөрчил болгоно. */
+    const apply = (src_row: number, op: (force: boolean) => void) => {
+      const before = new Map(planner.snapshot().map((d) => [d.date, d]));
+      op(overwriteRows.has(src_row));
+      const after = new Map(planner.snapshot().map((d) => [d.date, d]));
+      for (const d of new Set([...before.keys(), ...after.keys()])) if (before.get(d) !== after.get(d)) touched.set(d, src_row);
+      for (const sk of planner.result().skipped) {
+        if (skippedSeen.has(sk.date)) continue;
+        skippedSeen.add(sk.date);
         conflicts.push({
           src_row,
           kind: 'manual_edit_differs',
-          date: d,
+          date: sk.date,
           employee_id: ref.employee_id ?? undefined,
-          message: `${who}, ${d}: гараар «${cur.code}» гэж зассан, файлаар «${next ?? 'хоосон'}» — дарах уу?`,
+          message: `${who}, ${sk.date}: гараар «${sk.existing.code}» гэж зассан, файлаар «${sk.wanted ?? 'хоосон'}» — дарах уу?`,
         });
-      }
-      return true;
-    };
-    const set = (d: IsoDate, code: string, room: string | null, planned: 0 | 1, src_row: number) => {
-      const cur = work.get(d);
-      if (cur && cur.code === code && cur.room_no === room) return;
-      if (cur && cur.code !== code && manualBlocked(d, src_row, cur, code)) return;
-      work.set(d, { code, room_no: room, raw_room: cur?.raw_room ?? null, source: SHIFT_CHANGE_SOURCE, planned });
-      touched.set(d, src_row);
-    };
-    /** d-ээс хойшхи дараалсан R-ийг хасна (гараар зассан R дээр зогсоно). */
-    const removeRAfter = (d: IsoDate, src_row: number) => {
-      for (let x = addDays(d, 1); work.get(x)?.code === 'R'; x = addDays(x, 1)) {
-        if (manualBlocked(x, src_row, work.get(x)!, null)) break;
-        work.delete(x);
-        touched.set(x, src_row);
       }
     };
 
@@ -326,43 +322,44 @@ export function planShiftChange(input: ShiftChangePlanInput): ShiftChangePlan {
     );
     for (const { row, kind, note } of ordered) {
       const d = row.date;
-      const carried = lastRoomBefore(d);
-      const roomAt = (x: IsoDate) => row.room_no ?? work.get(x)?.room_no ?? carried;
+      const room_no = row.room_no ?? undefined; // хоосон → StayPlanner өмнөх өрөөг авна
       if (kind === 'in') {
         const shift = row.shift_code ?? emp?.shift_code ?? null;
-        const sched = (shift && scheduleByCode.get(shift)) || arrivingShiftOn(schedules, d);
-        set(d, note, roomAt(d), 0, row.src_row);
-        if (!sched) {
-          warnings.push(`Мөр ${row.src_row}: ${who} — ээлж «${shift ?? ''}» хуваарьгүй, ${d} нь ээлж ирэх өдөр биш → зөвхөн ${note}.`);
-          continue;
-        }
-        const dep = nextDeparture(sched, d);
-        for (let x = addDays(d, 1); x < dep; x = addDays(x, 1)) set(x, 'R', roomAt(x), 1, row.src_row);
+        // Хуваарьгүй ээлж (NEW, N, …) → тэр өдөр хуваариараа ирж буй ээлжийн явах өдрөөр
+        const sched =
+          (shift && scheduleByCode.get(shift)) || shiftsArrivingOn(schedules, d).map((c) => scheduleByCode.get(c)!)[0] || null;
+        if (!sched) warnings.push(`Мөр ${row.src_row}: ${who} — ээлж «${shift ?? ''}» хуваарьгүй, ${d} нь ээлж ирэх өдөр биш → зөвхөн ${note}.`);
+        const code = isArrivalCode(note) ? note : 'R1';
+        apply(row.src_row, (force) =>
+          planner.arrive({ date: d, code, source: SHIFT_CHANGE_SOURCE, room_no, force, departure: sched ? departureForArrival(sched, d) : null }),
+        );
       } else if (kind === 'out') {
-        set(d, note, work.get(d)?.room_no ?? carried, 0, row.src_row);
-        removeRAfter(d, row.src_row);
+        const code = isDepartureCode(note) ? note : 'D1';
+        apply(row.src_row, (force) => planner.depart({ date: d, code, source: SHIFT_CHANGE_SOURCE, room_no, force }));
       } else {
-        const until = nextShiftChangeDay(schedules, d);
-        set(d, 'R', roomAt(d), 0, row.src_row);
+        const until = nextChangeDay(schedules, d);
         if (!until) {
           warnings.push(`Мөр ${row.src_row}: ${who} — ээлжийн хуваарь тохируулаагүй, OVERTIME-ийг зөвхөн ${d}-нд.`);
+          apply(row.src_row, (force) => planner.extend({ from: d, until: d, source: SHIFT_CHANGE_SOURCE, room_no, force }));
           continue;
         }
-        for (let x = addDays(d, 1); x <= until; x = addDays(x, 1)) set(x, 'R', roomAt(x), 1, row.src_row);
-        const leave = nextAnyDeparture(schedules, until)!;
-        set(leave, 'D1', roomAt(leave), 1, row.src_row);
-        removeRAfter(leave, row.src_row);
+        const leave = nextAnyDeparture(until)!;
+        apply(row.src_row, (force) => {
+          planner.extend({ from: d, until, source: SHIFT_CHANGE_SOURCE, room_no, force });
+          // extend нь явалтыг үүсгэдэггүй → дараагийн явах өдрийн D1-ийг төлөвлөсөн (planned=1, автомат) гэж нэмнэ
+          planner.depart({ date: leave, code: 'D1', source: AUTO, planned: 1, force });
+        });
       }
     }
 
-    // ── өөрчлөлт → ops ──
-    const dates = [...new Set([...orig.keys(), ...work.keys()])].sort();
-    for (const date of dates) {
+    // ── өөрчлөлт → ops. Код, өрөө ижил бол хуучин мөрийг хөндөхгүй (импортын R1-ийг файл баталсан г.м.) ──
+    const work = new Map<IsoDate, PlannerDay>(planner.snapshot().map((x) => [x.date, x]));
+    for (const date of [...new Set([...orig.keys(), ...work.keys()])].sort()) {
       const a = orig.get(date);
       const b = work.get(date);
       if (!b) {
         stay_ops.push({ ...ref, op: 'delete', src_row: touched.get(date)!, date, old: a! });
-      } else if (!a || a.code !== b.code || a.room_no !== b.room_no || a.planned !== b.planned || a.source !== b.source) {
+      } else if (!a || a.code !== b.code || a.room_no !== b.room_no) {
         stay_ops.push({
           ...ref,
           op: 'upsert',
@@ -372,7 +369,7 @@ export function planShiftChange(input: ShiftChangePlanInput): ShiftChangePlan {
           room_no: b.room_no,
           raw_room: b.raw_room,
           planned: b.planned,
-          source: SHIFT_CHANGE_SOURCE,
+          source: b.source,
           old: a ?? null,
         });
       }
@@ -405,7 +402,7 @@ export function planShiftChange(input: ShiftChangePlanInput): ShiftChangePlan {
   // ── 5. Урьдчилсан харагдацын мөрүүд ──
   const conflictRows = new Set(conflicts.map((c) => c.src_row));
   const newRows = new Set(new_employees.flatMap((n) => n.src_rows));
-  const opsByRow = new Map<number, StayOp[]>();
+  const opsByRow = new Map<number, ShiftChangeStayOp[]>();
   for (const op of stay_ops) opsByRow.set(op.src_row, [...(opsByRow.get(op.src_row) ?? []), op]);
   const patchRows = new Set(employee_patches.map((p) => p.src_row));
   const diff: ImportDiffRow[] = rows.map((row) => {

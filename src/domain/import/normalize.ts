@@ -42,6 +42,15 @@ export function normalizeEmpCode(value: unknown): NormalizedEmpCode {
   return { emp_code: null, raw_id: raw };
 }
 
+/**
+ * ID нүдний утга: тоон нүдийг форматаар угтвар/тэгтэй харуулсан бол (w = «02103», «X17169») түүнийг,
+ * үгүй бол бодит утгыг (normalizeEmpCode-д өгнө). Ирц ба ээлж солилцооны уншигч хоёулаа.
+ */
+export function idCellValue(v: unknown, w?: string | null): unknown {
+  if (typeof v === 'number' && w && /^[A-Za-z]{0,2}\d+$/.test(w.trim())) return w.trim();
+  return v;
+}
+
 /** Харьцуулах түлхүүр: эхний тэггүй (2103 = 02103). «0000» → «0». */
 export function empCodeKey(code: string | null | undefined): string | null {
   if (code == null) return null;

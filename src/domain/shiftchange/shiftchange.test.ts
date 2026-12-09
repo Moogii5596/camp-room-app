@@ -2,24 +2,18 @@
 // A06-1: ээлж солилцооны уншигч + дүрэм — бодит файлаар (docs/ShiftChange.xlsx, docs/Өрөө бүртгэл.xlsx).
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import * as XLSX from 'xlsx';
 import { describe, expect, it } from 'vitest';
+import { normalizeEmpCode, parseAttendanceFile } from '../import';
 import type { ParsedShiftChangeRow } from '../types/api';
 import {
-  arrivingShiftOn,
-  empCodeKey,
   matchShiftChangeRows,
-  nextAnyDeparture,
-  nextDeparture,
-  nextShiftChangeDay,
-  normalizeEmpCode,
   normalizeNote,
   normalizePhone,
-  normalizeShiftCode,
   parseDateCell,
   parseShiftChangeRows,
   planShiftChange,
   readShiftChangeFile,
+  ShiftChangeFormatError,
   type PlanEmployee,
   type PlanStay,
   type ShiftChangePlanInput,
@@ -40,110 +34,59 @@ const SHIFT_CODES = ['A', 'B', 'C', 'D', 'N', 'NEW', 'W', 'S', 'BUS', 'Z'].map((
   active: 1 as const,
 }));
 
-function loadShiftChange() {
-  const res = readShiftChangeFile(readFileSync(join(DOCS, 'ShiftChange.xlsx')));
-  expect(res.ok).toBe(true);
-  return res;
-}
+const loadShiftChange = () => readShiftChangeFile(readFileSync(join(DOCS, 'ShiftChange.xlsx')));
 
-/** Ирцийн файлаас ажилтан + stays (A02-2-ийн уншигчгүйгээр, тестэд хангалттай хэмжээнд). */
+/** Ирцийн файл (A02-2-ийн уншигчаар) → «одоогийн DB»: ажилтан + stays. */
 function loadAttendance() {
-  const wb = XLSX.read(readFileSync(join(DOCS, 'Өрөө бүртгэл.xlsx')), { type: 'buffer' });
-  const ws = wb.Sheets['2026 November'];
-  const rows = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, raw: true, defval: null });
+  const att = parseAttendanceFile(readFileSync(join(DOCS, 'Өрөө бүртгэл.xlsx')));
   const employees: PlanEmployee[] = [];
   const stays: PlanStay[] = [];
   const rooms = new Set<string>();
-  for (let i = 1; i < rows.length && i <= 620; i++) {
-    const r = rows[i];
-    const surname = r[3] == null ? null : String(r[3]).trim();
-    const name = r[4] == null ? '' : String(r[4]).trim();
-    if (!surname && !name && r[2] == null) continue;
-    const id = employees.length + 1;
-    const room = r[0] == null ? null : String(r[0]).trim();
-    if (room && /^\d+$/.test(room)) rooms.add(room);
+  att.rows.forEach((r, i) => {
+    const id = i + 1;
+    if (r.room_no) rooms.add(r.room_no);
     employees.push({
-      id,
-      emp_code: normalizeEmpCode(r[2]),
-      raw_id: r[2] == null ? null : String(r[2]),
-      surname,
-      name,
-      job_position: r[5] == null ? null : String(r[5]),
-      shift_code: normalizeShiftCode(r[1]),
-      phone: null,
-      department: null,
-      active: 1,
+      id, emp_code: r.emp_code, raw_id: r.raw_id, surname: r.surname || null, name: r.name,
+      job_position: r.job_position, shift_code: r.shift_code, phone: null, department: null, active: 1,
     });
-    for (let d = 1; d <= 30; d++) {
-      const code = r[5 + d];
-      if (code == null || String(code).trim() === '') continue;
-      stays.push({
-        employee_id: id,
-        date: `2026-11-${String(d).padStart(2, '0')}`,
-        room_no: room,
-        raw_room: room,
-        code: String(code).trim(),
-        source: 'импорт',
-        planned: 0,
-      });
+    for (const [date, code] of Object.entries(r.days)) {
+      stays.push({ employee_id: id, date, room_no: r.room_no, raw_room: r.raw_room, code, source: 'импорт', planned: 0 });
     }
-  }
+  });
   return { employees, stays, rooms: [...rooms].map((room_no) => ({ room_no, active: 1 as const })) };
 }
 
 describe('normalize', () => {
-  it('ID (§2.8)', () => {
-    expect(normalizeEmpCode(2103)).toBe('2103');
-    expect(normalizeEmpCode('02103')).toBe('02103');
-    expect(normalizeEmpCode('X17169')).toBe('17169');
-    expect(normalizeEmpCode(' 05 326 ')).toBe('05326');
-    expect(normalizeEmpCode('NEW')).toBeNull();
-    expect(normalizeEmpCode(null)).toBeNull();
-    expect(empCodeKey('02103')).toBe(empCodeKey('2103'));
-    expect(empCodeKey('000')).toBe('0');
-    expect(empCodeKey(null)).toBeNull();
+  it('ID: import-ийн хэвшүүлэлт (§2.8.4: «NEW11.11» тэмдэг → ID-гүй, «1111» биш)', () => {
+    expect(normalizeEmpCode('NEW11.11').emp_code).toBeNull();
+    expect(normalizeEmpCode('X17169').emp_code).toBe('17169');
   });
   it('огноо', () => {
     expect(parseDateCell(20261111)).toBe('2026-11-11');
     expect(parseDateCell('20261112')).toBe('2026-11-12');
     expect(parseDateCell(46337)).toBe('2026-11-11'); // Excel серийн дугаар
     expect(parseDateCell('2026.11.11')).toBe('2026-11-11');
+    expect(parseDateCell(new Date(2026, 10, 11))).toBe('2026-11-11'); // cellDates: орон нутгийн шөнө дунд
+    expect(parseDateCell(20261131)).toBeNull();
     expect(parseDateCell('2026-02-30')).toBeNull();
     expect(parseDateCell('abc')).toBeNull();
   });
-  it('код, утас', () => {
+  it('note, утас', () => {
     expect(normalizeNote(' r1 ')).toBe('R1');
     expect(normalizeNote('Р2')).toBe('R2'); // кирилл Р
     expect(normalizeNote('Over time')).toBe('OVERTIME');
     expect(normalizeNote('X5')).toBeNull();
-    expect(normalizeShiftCode('В')).toBe('B'); // кирилл В
-    expect(normalizeShiftCode('Bus')).toBe('BUS');
     expect(normalizePhone('99054659\r\n89061343')).toBe('99054659, 89061343');
+    expect(normalizePhone('99054659, 89061343')).toBe('99054659, 89061343');
+    expect(normalizePhone('99054659                 89061343')).toBe('99054659, 89061343');
     expect(normalizePhone(94544544)).toBe('94544544');
-  });
-});
-
-describe('cycle (PRD §3 тохиргоо)', () => {
-  const [A, C, , B] = SCHEDULES;
-  it('явах өдөр', () => {
-    expect(nextDeparture(A, '2026-11-04')).toBe('2026-11-19');
-    expect(nextDeparture(A, '2026-11-11')).toBe('2026-11-19');
-    expect(nextDeparture(C, '2026-11-11')).toBe('2026-11-26');
-    expect(nextDeparture(B, '2026-12-02')).toBe('2026-12-10'); // §3 дүрэм 2-ын жишээ
-    expect(nextDeparture(A, '2026-11-19')).toBe('2026-12-17');
-  });
-  it('ирэх ээлж, дараагийн солилцоо', () => {
-    expect(arrivingShiftOn(SCHEDULES, '2026-11-11')?.shift_code).toBe('C');
-    expect(arrivingShiftOn(SCHEDULES, '2026-12-02')?.shift_code).toBe('A');
-    expect(arrivingShiftOn(SCHEDULES, '2026-11-12')).toBeNull();
-    expect(nextShiftChangeDay(SCHEDULES, '2026-11-12')).toBe('2026-11-18');
-    expect(nextAnyDeparture(SCHEDULES, '2026-11-18')).toBe('2026-11-19');
   });
 });
 
 describe('ShiftChange.xlsx уншигч (PRD §2.7)', () => {
   const res = loadShiftChange();
   const rows = res.rows;
+  it('хуудсыг толгойгоор таньсан', () => expect(res.sheet).toBe('2026.11.11 in'));
   it('293 мөр: 140 R1 (11/11), 135 D1 (11/12), 18 OVERTIME (11/12)', () => {
     expect(rows).toHaveLength(293);
     const by = (note: string, date: string) => rows.filter((r) => r.note === note && r.date === date).length;
@@ -159,7 +102,7 @@ describe('ShiftChange.xlsx уншигч (PRD §2.7)', () => {
     expect(noId.every((r) => r.shift_code === 'NEW')).toBe(true);
     const pref = rows.find((r) => r.raw_id === 'X17169')!;
     expect(pref.emp_code).toBe('17169');
-    expect(rows.find((r) => r.raw_id === '02127')!.emp_code).toBe('02127');
+    expect(rows.find((r) => r.emp_code === '02127')).toBeTruthy();
   });
   it('олон утас нэг нүдэнд, хэлтэс', () => {
     const r = rows.find((x) => x.emp_code === '05326')!;
@@ -168,22 +111,37 @@ describe('ShiftChange.xlsx уншигч (PRD §2.7)', () => {
     expect(r.room_no).toBeNull();
   });
   it('толгойгүй хуудсыг танихгүй, шалтгааныг хэлнэ', () => {
-    const bad = parseShiftChangeRows([['Shift', 'ID', 'Овог', 'Нэр', 1, 2, 3]]);
-    expect(bad.ok).toBe(false);
-    expect(bad.error).toContain('note');
-    expect(bad.error).toContain('date');
+    const bad = () => parseShiftChangeRows([['Shift', 'ID', 'Овог', 'Нэр', 1, 2, 3]]);
+    expect(bad).toThrow(ShiftChangeFormatError);
+    expect(bad).toThrow(/note, date/);
   });
   it('ирцийн файлыг ээлж солилцоо гэж танихгүй', () => {
-    const r = readShiftChangeFile(readFileSync(join(DOCS, 'Өрөө бүртгэл.xlsx')));
-    expect(r.ok).toBe(false);
+    expect(() => readShiftChangeFile(readFileSync(join(DOCS, 'Өрөө бүртгэл.xlsx')))).toThrow(ShiftChangeFormatError);
+  });
+  it('буруу note / огноо → issue (мөр planShiftChange-д зөрчил болно)', () => {
+    const res = parseShiftChangeRows([
+      [],
+      ['Shift', 'ID', 'Ажилтны овог', 'Ажилтны нэр', 'note', 'date', 'Room'],
+      ['C', 1, 'А', 'Б', 'X9', 20261111, null],
+      ['C', 2, 'В', 'Г', 'R1', 'өчигдөр', null],
+      ['Q', 3, 'Д', 'Е', 'd2', '2026-11-12', 912],
+      [4, null, null, null, null, null, null], // зөвхөн Д/д → алгасна
+    ]);
+    expect(res.issues.map((i) => `${i.src_row}:${i.kind}`)).toEqual(['3:unknown_code', '4:bad_date']);
+    expect(res.rows).toHaveLength(3);
+    expect(res.rows[2]).toMatchObject({ note: 'D2', date: '2026-11-12', room_no: '912', shift_code: 'Q' });
   });
 });
 
 describe('тааруулалт ирцийн файлтай (PRD §2.7: 289 ID-аар, 4 NEW)', () => {
   const { rows } = loadShiftChange();
   const att = loadAttendance();
-  it('293 мөр бүгд бүртгэлтэй ажилтантай таарна', () => {
+  it('293 мөр бүгд бүртгэлтэй ажилтантай таарна, хуурамч зөрчилгүй', () => {
     const m = matchShiftChangeRows(rows, att.employees);
+    // «Сансархишиг 940» / «Мөнх-Эрдэнэ714» (ирц) = «Сансархишиг» / «Мөнх-Эрдэнэ» (файл) — duplicate_id биш
+    expect(m.conflicts).toEqual([]);
+    // Ирцийн «NEW11.11» тэмдэгтэй ажилтан ID-гүй → 4 NEW файлын мөр овог+нэрээр
+    expect(att.employees.filter((e) => e.raw_id?.startsWith('NEW') && e.emp_code === null).length).toBeGreaterThan(0);
     expect(m.matches.filter((x) => x.by === 'id')).toHaveLength(289);
     expect(m.matches.filter((x) => x.by === 'name')).toHaveLength(4);
     expect(m.matches.filter((x) => x.by === 'new' || x.by === 'ambiguous')).toHaveLength(0);
@@ -191,6 +149,17 @@ describe('тааруулалт ирцийн файлтай (PRD §2.7: 289 ID-а
     const r = rows.find((x) => x.emp_code === '2103')!;
     const e = att.employees.find((x) => x.id === m.matches.find((y) => y.src_row === r.src_row)!.employee_id)!;
     expect(e.emp_code).toBe('02103');
+  });
+  it('хоосон DB бол 293 мөр → 289 ID-тай + 4 NEW шинэ ажилтан, зөрчилгүй', () => {
+    const plan = planShiftChange({ rows, employees: [], schedules: SCHEDULES, shiftCodes: SHIFT_CODES, rooms: [], stays: [] });
+    const m = matchShiftChangeRows(rows, []);
+    expect(m.matches.filter((x) => x.by === 'new' && x.new_key!.startsWith('id:'))).toHaveLength(289);
+    expect(m.matches.filter((x) => x.by === 'new' && x.new_key!.startsWith('name:'))).toHaveLength(4);
+    // нэг хүн хоёр мөрөнд (17521 D1 ×2) → давхардлыг хасна
+    const uniq = new Set(rows.map((r) => r.emp_code ?? `${r.surname}|${r.name}`)).size;
+    expect(plan.new_employees).toHaveLength(uniq);
+    expect(plan.conflicts).toEqual([]);
+    expect(plan.summary.added).toBe(293);
   });
 });
 
@@ -256,7 +225,9 @@ describe('дүрэм (PRD §2.9) — бодит файл', () => {
     expect(upserts.filter((x) => x.op === 'upsert' && x.code === 'D1' && x.date === '2026-11-12')).toHaveLength(134);
     // 17521 файлд хоёр удаа D1 (мөр 206, 277) → нэг л бичилт + анхааруулга
     expect(plan.warnings.filter((w) => w.includes('давхардсан'))).toHaveLength(1);
-    expect(upserts.every((x) => x.source === 'ээлж солилцоо')).toBe(true);
+    // Файлын код = «ээлж солилцоо»; StayPlanner-ийн бөглөсөн R ба төлөвлөсөн D1 = «автомат»
+    expect(upserts.filter((x) => x.op === 'upsert' && x.code === 'R1').every((x) => x.source === 'ээлж солилцоо')).toBe(true);
+    expect(upserts.filter((x) => x.op === 'upsert' && x.planned === 1).every((x) => x.source === 'автомат')).toBe(true);
   });
 
   it('ирцийн файлын ор хоногтой тулгах: C/NEW ирэлт, B/D/A явалт, OVERTIME — ирцийнхтэй ижил код', () => {
@@ -290,7 +261,7 @@ describe('дүрэм — тусгай тохиолдол', () => {
 
   it('гараар зассан өдрийг дарахгүй → зөрчил; overwrite-оор дарна', () => {
     const stays: PlanStay[] = [
-      { employee_id: 1, date: '2026-11-15', room_no: '101', raw_room: null, code: 'D3', source: 'гараар', planned: 0 },
+      { employee_id: 1, date: '2026-11-15', room_no: '101', raw_room: null, code: 'R1', source: 'гараар', planned: 0 },
     ];
     const input = base({ rows: [row(2, { emp_code: '5' })], employees: [emp(1, '5', 'Бат', 'Дорж', 'C')], stays });
     const plan = planShiftChange(input);
@@ -318,8 +289,8 @@ describe('дүрэм — тусгай тохиолдол', () => {
     );
     const rooms = (f: (o: (typeof plan.stay_ops)[number]) => boolean) => new Set(plan.stay_ops.filter(f).map((o) => (o.op === 'upsert' ? o.room_no : 'x')));
     expect(rooms((o) => o.employee_id === 1)).toEqual(new Set(['101']));
-    expect(rooms((o) => o.new_key === 'name:шинэ|хүн')).toEqual(new Set(['824']));
-    expect(rooms((o) => o.new_key === 'name:өрөөгүй|хүн')).toEqual(new Set([null]));
+    expect(rooms((o) => o.new_key === 'name:шинэ хүн')).toEqual(new Set(['824']));
+    expect(rooms((o) => o.new_key === 'name:өрөөгүй хүн')).toEqual(new Set([null]));
     expect(plan.new_employees).toHaveLength(2);
     expect(plan.new_employees[0].employee.shift_code).toBe('NEW');
     expect(plan.summary.added).toBe(2);
@@ -354,15 +325,21 @@ describe('дүрэм — тусгай тохиолдол', () => {
   });
 
   it('ижил нэртэй 2 хүн → сонгуулна; нэг ID өөр нэр → зөрчил', () => {
-    const plan = planShiftChange(
-      base({
-        rows: [row(2, {}), row(3, { emp_code: '9', surname: 'Өөр', name: 'Нэр' })],
-        employees: [emp(1, null, 'Бат', 'Дорж', 'C'), emp(2, null, 'бат', 'дорж ', 'C'), emp(3, '09', 'Сүх', 'Бат', 'C')],
-      }),
-    );
+    const input = base({
+      rows: [row(2, {}), row(3, { emp_code: '9', surname: 'Өөр', name: 'Нэр' })],
+      employees: [emp(1, null, 'Бат', 'Дорж', 'C'), emp(2, null, 'бат', 'дорж ', 'C'), emp(3, '09', 'Сүх', 'Бат', 'C')],
+    });
+    const plan = planShiftChange(input);
     expect(plan.conflicts.map((c) => `${c.src_row}:${c.kind}`)).toEqual(['2:ambiguous_name', '3:duplicate_id']);
-    expect(plan.conflicts[0].candidates).toEqual([1, 2]);
+    expect(plan.conflicts[0].candidates).toEqual([
+      { employee_id: 1, label: 'Бат Дорж' },
+      { employee_id: 2, label: 'бат дорж' },
+    ]);
     expect(plan.stay_ops.every((o) => o.employee_id === 3)).toBe(true);
+    // choose_employee шийдвэр → сонгосон ажилтанд бичнэ
+    const chosen = planShiftChange({ ...input, chosen_employees: [{ src_row: 2, employee_id: 2 }] });
+    expect(chosen.conflicts.map((c) => `${c.src_row}:${c.kind}`)).toEqual(['3:duplicate_id']);
+    expect(chosen.stay_ops.some((o) => o.employee_id === 2)).toBe(true);
   });
 
   it('сунгасан ажилтан шинэ файлд явах/OVERTIME-д алга, R-ээрээ үлдсэн → шийдвэр асууна', () => {

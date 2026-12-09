@@ -3,7 +3,7 @@
 import type { ImportConflictKind, IsoDate, IsoMonth, ParsedAttendanceRow } from '../types/api';
 import type { Cell, Grid, SheetGrid } from './grid';
 import { daysInMonth, findAttendanceHeader, isoDate, parseMonthFromSheetName, type AttendanceHeader } from './detect';
-import { cleanText, empCodeKey, nameKey, normalizeEmpCode, normalizeRoom, normalizeShiftCode, normalizeStayCode } from './normalize';
+import { cleanText, empCodeKey, idCellValue, nameKey, normalizeEmpCode, normalizeRoom, normalizeShiftCode, normalizeStayCode } from './normalize';
 
 /** Анхны утга = migration seed (0002_seed.sql). Бодит утгыг DB-ээс (тохиргоо) дамжуулна. */
 export const DEFAULT_STAY_CODES = ['R', 'R1', 'R2', 'R3', 'D1', 'D2', 'D3'] as const;
@@ -49,13 +49,6 @@ export interface ParseAttendanceResult {
 
 export class AttendanceParseError extends Error {}
 
-/** ID нүд: форматаар угтвар/тэг харуулсан бол (w = «02103», «X17169») түүнийг, үгүй бол бодит утгыг. */
-function idCellValue(cell: Cell | null): unknown {
-  if (!cell) return null;
-  if (typeof cell.v === 'number' && cell.w && /^[A-Za-z]{0,2}\d+$/.test(cell.w.trim())) return cell.w.trim();
-  return cell.v;
-}
-
 const v = (row: Array<Cell | null>, c: number) => (c >= 0 ? (row[c]?.v ?? null) : null);
 
 function isFooterRow(row: Array<Cell | null>, h: AttendanceHeader): boolean {
@@ -90,7 +83,7 @@ export function parseAttendanceGrid(sheet: SheetGrid, opts: ParseAttendanceOptio
       continue;
     }
 
-    const { emp_code, raw_id } = normalizeEmpCode(idCellValue(row[h.id] ?? null));
+    const { emp_code, raw_id } = normalizeEmpCode(idCellValue(row[h.id]?.v ?? null, row[h.id]?.w));
     const surname = cleanText(v(row, h.surname));
     const name = cleanText(v(row, h.name));
     if (surname == null && name == null && emp_code == null && raw_id == null) {

@@ -124,31 +124,57 @@ describe.skipIf(!BASE)('A09-2 E2E (wrangler dev + local D1 + Chromium)', () => {
     await context.close();
   });
 
-  it('2. import (API with the page session — no import UI yet, A05-4): attendance dry-run 619 / 6850 → commit; ShiftChange 293', async () => {
-    const { context, page } = await newContext();
+  it('2. import through the UI (/import, A05-4): attendance dry-run 619 / 6850 → commit; ShiftChange 293 → commit', async () => {
+    const { context, page } = await newContext({ device: 'e2e' });
     await page.goto(BASE);
     await waitBoard(page);
     // Board is empty before the import
     await page.getByText('Өрөө алга').or(page.getByText(/^0\/\d+ ор дүүрсэн$/)).first().waitFor({ timeout: 30_000 });
-
-    const body = { file_name: 'Өрөө бүртгэл.xlsx', file_kind: 'attendance', month: MONTH, attendance_rows: attendance.rows };
     expect(attendance.rows).toHaveLength(619);
     expect(cells(attendance.rows)).toBe(6850);
-    const dry = await apiCall(page, 'POST', '/api/import/dry-run', body);
-    expect(dry.summary).toEqual({ rows: 619, added: 619, changed: 0, unchanged: 0, conflicts: 0 });
-    const commit = await apiCall(page, 'POST', '/api/import/commit', { ...body, device: 'e2e', resolutions: [] });
-    expect(commit).toMatchObject({ ok: true, added: 619, changed: 0, skipped: 0 });
+    expect(shiftChange.rows).toHaveLength(293);
+
+    /** Pick a file in the browser, wait for the app's own dry-run, then «Импортыг хадгалах» → confirm «Хадгалах». */
+    const importFile = async (file: string, pickTitle: string) => {
+      const dryRes = page.waitForResponse((r: any) => r.url().endsWith('/api/import/dry-run'), { timeout: 60_000 });
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: 15_000 }), page.getByRole('button', { name: pickTitle }).click()]);
+      // Buffer payload: setFiles(<path>) left input.files empty in this sandbox (headless Chromium), so send the bytes.
+      await chooser.setFiles({ name: file, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: readFileSync(resolve(root, 'docs', file)) });
+      const dry = await dryRes;
+      expect(dry.status()).toBe(200);
+      const save = page.getByRole('button', { name: 'Импортыг хадгалах' });
+      await page.getByText('Хадгалахад бэлэн.').waitFor({ timeout: 30_000 });
+      await save.click();
+      const commitRes = page.waitForResponse((r: any) => r.url().endsWith('/api/import/commit'), { timeout: 60_000 });
+      await page.getByRole('button', { name: 'Хадгалах', exact: true }).click(); // confirm dialog
+      const commit = await commitRes;
+      expect(commit.status()).toBe(200);
+      await page.getByText('Импорт хадгалагдлаа ✓').waitFor({ timeout: 30_000 });
+      return { req: JSON.parse(dry.request().postData()), dry: await dry.json(), commit: await commit.json() };
+    };
+
+    await page.goto(`${BASE}/import`);
+    await page.getByRole('button', { name: 'Excel файл сонгох' }).waitFor({ timeout: 30_000 });
+    const att = await importFile('Өрөө бүртгэл.xlsx', 'Excel файл сонгох');
+    expect(att.req).toMatchObject({ file_kind: 'attendance', month: MONTH });
+    expect(att.req.attendance_rows).toHaveLength(619);
+    expect(cells(att.req.attendance_rows)).toBe(6850); // browser parser == node parser
+    expect(att.dry.summary).toEqual({ rows: 619, added: 619, changed: 0, unchanged: 0, conflicts: 0 });
+    expect(att.commit).toMatchObject({ ok: true, added: 619, changed: 0, skipped: 0 });
+    await page.getByText(/шинэ 619 · өөрчлөгдсөн 0 · алгассан 0/).waitFor();
     const report = await apiCall(page, 'GET', `/api/reports/attendance?month=${MONTH}`);
     expect(report.rows).toHaveLength(577); // 619 − 42 rows without any day code (PLAN A09-1)
     expect(cells(report.rows)).toBe(6850);
 
-    const sc = { file_name: 'ShiftChange.xlsx', file_kind: 'shiftchange', month: null, shiftchange_rows: shiftChange.rows };
-    expect(shiftChange.rows).toHaveLength(293);
-    const scDry = await apiCall(page, 'POST', '/api/import/dry-run', sc);
-    expect(scDry.summary).toMatchObject({ rows: 293, conflicts: 0 });
-    const scCommit = await apiCall(page, 'POST', '/api/import/commit', { ...sc, device: 'e2e', resolutions: [] });
-    expect(scCommit).toMatchObject({ ok: true, changed: 293, skipped: 0 });
+    await page.getByRole('button', { name: 'Өөр файл импортлох' }).click();
+    const sc = await importFile('ShiftChange.xlsx', 'Excel файл сонгох');
+    expect(sc.req.file_kind).toBe('shiftchange');
+    expect(sc.req.shiftchange_rows).toHaveLength(293);
+    expect(sc.dry.summary).toMatchObject({ rows: 293, conflicts: 0 });
+    expect(sc.commit).toMatchObject({ ok: true, changed: 293, skipped: 0 });
     expect(cells((await apiCall(page, 'GET', `/api/reports/attendance?month=${MONTH}`)).rows)).toBe(6850);
+    const imports = await apiCall(page, 'GET', '/api/imports');
+    expect(imports.imports).toHaveLength(2);
     await context.close();
   });
 

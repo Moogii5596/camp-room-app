@@ -1,43 +1,27 @@
 // A09-1: November real data reconciled against what Excel itself computed (AGENTS §3).
-// Public domain APIs only (src/domain/import, schedule, shiftchange); seed values from worker/migrations/0002_seed.sql.
+// Public domain APIs only (src/domain/import, schedule, shiftchange, rules); seed values from worker/migrations/0002_seed.sql.
 // Already covered elsewhere — not repeated here:
 //   src/domain/import/attendance.test.ts  — countDailyCodes == the parser's own footer_totals (§2.3 counts, IDs)
 //   src/domain/schedule/realdata.test.ts  — PRD §3 128/126/113/101, schedule projection, ShiftChange replay 11/01–11/18
 //                                           (580 of 585 A–D rows exact, 5 known manual edits)
+//   src/domain/rules/rules.test.ts         — formula unit cases; file-wide row sums == daily sums; 11/04 & 11/18 occupancy
 import { describe, expect, it } from 'vitest';
 import { empCodeKey } from '../src/domain/import';
 import {
-  addDays, AUTO, departureForArrival, eachDay, isArrivalCode, isDepartureCode, isOnsiteCode, nextChangeDay, shiftsDepartingOn, StayPlanner,
+  addDays, AUTO, departureForArrival, eachDay, isArrivalCode, isDepartureCode, isOnsiteCode, nextChangeDay, projectedCode, shiftsDepartingOn, StayPlanner,
   type ShiftSchedule,
 } from '../src/domain/schedule';
-import { attendanceBytes, countByDay, DATES, get, iso, MONTH, november, sumCode, type CodeByDate } from './fixtures/november';
+import {
+  attendanceRowTotals, dailySummary, nightOccupancy, occupancyLevel, pairGroups, skewedRoomWarnings, type Occupant, type PairedSchedule,
+} from '../src/domain/rules';
+import { attendanceBytes, countByDay, DATES, get, iso, LAST_DAY, MONTH, november, sumCode, type CodeByDate } from './fixtures/november';
 import { importPipeline, rulesAdapter } from './fixtures/pipelines';
-import type { SeedStayCode } from './fixtures/seed';
+import { seedRooms } from './fixtures/seed';
 
 const fx = november();
 const { parsed, excel, stayCodes } = fx;
 const counted = countByDay(parsed.rows);
 const FOOTER_CODES = ['R', 'R2', 'R1', 'D3', 'D2', 'D1'];
-
-// ---------------------------------------------------------------------------------------------------------------
-// TODO(A03-2): replace with src/domain/rules once merged (PRD §2.2 formulas via stay_codes flags).
-type Meals = { breakfast: number; lunch: number; dinner: number; bed_night: number };
-function mealsFromCounts(byCode: Record<string, number>, codes: readonly SeedStayCode[]): Meals {
-  const m: Meals = { breakfast: 0, lunch: 0, dinner: 0, bed_night: 0 };
-  for (const s of codes) {
-    const n = byCode[s.code] ?? 0;
-    m.breakfast += n * s.breakfast;
-    m.lunch += n * s.lunch;
-    m.dinner += n * s.dinner;
-    m.bed_night += n * s.bed_night;
-  }
-  return m;
-}
-/** Real test once the adapter is registered in tests/fixtures/pipelines.ts, todo until then. */
-const itWhen = (ready: boolean, name: string, fn: () => unknown) => (ready ? it(name, fn) : it.todo(name));
-const dayCounts = (t: CodeByDate, date: string) => Object.fromEntries(Object.keys(t).map((c) => [c, get(t, c, date)]));
-const monthCounts = (t: CodeByDate) => Object.fromEntries(Object.keys(t).map((c) => [c, sumCode(t, c)]));
-// ---------------------------------------------------------------------------------------------------------------
 
 describe('a. import totals == Excel bottom rows (622–628, cached COUNTIF values)', () => {
   it('bottom rows found where PRD §2.1 says (622–628), month from sheet name', () => {
@@ -91,14 +75,40 @@ describe('a. import totals == Excel bottom rows (622–628, cached COUNTIF value
   });
 });
 
-describe('b. meals / bed-nights per day (PRD §2.2 via seed stay_codes flags)', () => {
+/** Real test once the adapter is registered in tests/fixtures/pipelines.ts, todo until then. */
+const itWhen = (ready: boolean, name: string, fn: () => unknown) => (ready ? it(name, fn) : it.todo(name));
+const monthCounts = (t: CodeByDate) => Object.fromEntries(Object.keys(t).map((c) => [c, sumCode(t, c)]));
+
+type Meals = { breakfast: number; lunch: number; dinner: number; bed_night: number };
+/**
+ * Independent reference: PRD §2.2 formulas written out by hand (NOT via seed flags or src/domain/rules), applied to
+ * code counts — normally Excel's own bottom-row COUNTIFs (622–627), so domain output is checked against the file.
+ */
+function prdFormula(n: (code: string) => number): Meals {
+  const [R, R1, R2, R3, D1, D2, D3] = ['R', 'R1', 'R2', 'R3', 'D1', 'D2', 'D3'].map(n);
+  return {
+    breakfast: R + R3 + D1 + D2 + D3,
+    lunch: R + R2 + R3 + D2 + D3,
+    dinner: R + R1 + R2 + R3 + D3,
+    bed_night: R + R1 + R2 + R3,
+  };
+}
+/** Excel bottom rows for one day; R3 has no bottom row (not in the file's legend) → 0, asserted unused in «a». */
+const excelDay = (date: string) => prdFormula((c) => excel.perDay[c]?.[date] ?? 0);
+
+describe('b. meals / bed-nights per day: src/domain/rules (A03-2) == PRD §2.2 formula over Excel bottom rows', () => {
   // Excel has NO per-day meal/bed rows: the bottom rows are per-code COUNTIFs (trustworthy, checked in «a»).
   // Its meal/bed figures exist only per employee row (AS–AV) and as the column-total row 621 — those are known-wrong:
   //  1. formulas shifted by one column (PRD §2.3): AS «Ор хоног» = R+R1+D3, AT «Өглөө» = D2+D1+Total,
   //     AU «Өдөр» = R2+D2+AS, AV «Орой» = R1+D2+AT;
   //  2. 25 employee rows have no AL–AV formulas at all, so row 621 undercounts (R 6066 vs 6255, D1 281 vs 302).
-  // Hence per-day meals are asserted against the trustworthy bottom rows × seed flags and the legend «N meal».
-  const day = (date: string) => mealsFromCounts(dayCounts(counted, date), stayCodes);
+  // Hence the domain is asserted against the trustworthy bottom rows × the hand-written PRD formula.
+  const stays = parsed.rows.flatMap((r) => Object.entries(r.days).map(([date, code]) => ({ date, code, shift_code: r.shift_code, room_no: r.room_no })));
+  const summary = dailySummary(stays, stayCodes, iso(1), iso(LAST_DAY));
+  const day = (date: string): Meals => {
+    const d = summary.days.find((x) => x.date === date)!;
+    return { breakfast: d.breakfast, lunch: d.lunch, dinner: d.dinner, bed_night: d.bed_nights };
+  };
 
   it('seed stay_codes flags == PRD §2.2 table (hard-coded here, so a seed change cannot pass silently)', () => {
     expect(Object.fromEntries(stayCodes.map((s) => [s.code, [s.breakfast, s.lunch, s.dinner, s.bed_night]]))).toEqual({
@@ -117,16 +127,24 @@ describe('b. meals / bed-nights per day (PRD §2.2 via seed stay_codes flags)', 
     expect(fromSeed).toEqual(excel.mealsLabel);
   });
 
-  it('per day: parsed stays × flags == Excel bottom rows × flags; meals == Σ count × legend', () => {
+  it('dailySummary per day 1–30 == PRD formula over Excel bottom rows; meals == Σ count × legend; code_counts == bottom rows', () => {
+    expect(summary.days.map((d) => d.date)).toEqual(DATES);
     for (const date of DATES) {
-      const fromExcel = mealsFromCounts(Object.fromEntries(FOOTER_CODES.map((c) => [c, excel.perDay[c][date]])), stayCodes);
       const mine = day(date);
-      expect([date, mine]).toEqual([date, fromExcel]);
+      expect([date, mine]).toEqual([date, excelDay(date)]);
       const legend = FOOTER_CODES.reduce((a, c) => a + excel.perDay[c][date] * excel.mealsLabel[c], 0);
       expect([date, mine.breakfast + mine.lunch + mine.dinner]).toEqual([date, legend]);
-      // bed-nights = R+R1+R2+R3 (D-days excluded)
-      expect([date, mine.bed_night]).toEqual([date, ['R', 'R1', 'R2', 'R3'].reduce((a, c) => a + get(counted, c, date), 0)]);
+      const cc = summary.days.find((x) => x.date === date)!.code_counts;
+      expect([date, FOOTER_CODES.map((c) => cc[c] ?? 0)]).toEqual([date, FOOTER_CODES.map((c) => excel.perDay[c][date])]);
     }
+  });
+
+  it('RulesAdapter (tests/fixtures/pipelines.ts → src/domain/rules) == PRD formula over Excel bottom rows, every day', () => {
+    const got = rulesAdapter.dailyTotals(stays, stayCodes);
+    // stays only span 11/01–11/25 (nothing pre-filled later) — the adapter covers exactly that span
+    expect(Object.keys(got)).toEqual(DATES.slice(0, 25));
+    for (const date of DATES) expect([date, got[date] ?? excelDay(date)]).toEqual([date, excelDay(date)]);
+    for (const date of DATES.slice(25)) expect(excelDay(date)).toEqual({ breakfast: 0, lunch: 0, dinner: 0, bed_night: 0 });
   });
 
   it('sample days (shift-change days and the end of pre-fill)', () => {
@@ -140,10 +158,17 @@ describe('b. meals / bed-nights per day (PRD §2.2 via seed stay_codes flags)', 
     expect(day(iso(26))).toEqual({ breakfast: 0, lunch: 0, dinner: 0, bed_night: 0 }); // nothing pre-filled after 25th
   });
 
-  it('month totals by PRD formula vs Excel row 621 (known-wrong, documented)', () => {
-    const prd = mealsFromCounts(monthCounts(counted), stayCodes);
-    expect(prd).toEqual({ bed_night: 6546, breakfast: 6559, lunch: 6257, dinner: 6548 });
-    // Excel's cached row 621 — differs from PRD on every meal column
+  it('month totals: dailySummary.totals == PRD formula over Excel bottom-row month sums (6546 / 6559 / 6257 / 6548)', () => {
+    const excelMonth = prdFormula((c) => Object.values(excel.perDay[c] ?? {}).reduce((a, b) => a + b, 0));
+    expect(excelMonth).toEqual({ bed_night: 6546, breakfast: 6559, lunch: 6257, dinner: 6548 });
+    expect(summary.totals).toEqual({
+      bed_nights: excelMonth.bed_night, breakfast: excelMonth.breakfast, lunch: excelMonth.lunch, dinner: excelMonth.dinner,
+    });
+    // also == the hand formula over the parser's own counts (a different path to the same file)
+    expect(prdFormula((c) => monthCounts(counted)[c] ?? 0)).toEqual(excelMonth);
+  });
+
+  it('month totals vs Excel row 621 (known-wrong, documented)', () => {
     expect(excel.totalsRow).toBe(621);
     expect(excel.columnTotals).toMatchObject({
       R: 6066, R2: 0, R1: 291, D1: 281, D2: 0, D3: 2, Total: 6640,
@@ -167,14 +192,123 @@ describe('b. meals / bed-nights per day (PRD §2.2 via seed stay_codes flags)', 
     });
   });
 
-  itWhen(!!rulesAdapter,
-    'A03-2: src/domain/rules daily meals/bed-nights == mealsFromCounts above for every day 1–30 (then delete the local helper)', () => {
-    const stays = parsed.rows.flatMap((r) => Object.entries(r.days).map(([date, code]) => ({ date, code, room_no: r.room_no })));
-    const got = rulesAdapter!.dailyTotals(stays, stayCodes);
-    for (const date of DATES) expect([date, { ...got[date], occupancy: undefined }]).toEqual([date, { ...day(date), occupancy: undefined }]);
+  it('attendanceRowTotals per employee row: code_counts == Excel AL–AQ (594 rows with formulas); meals/beds == PRD formula on them', () => {
+    let compared = 0;
+    const bad: string[] = [];
+    for (const row of parsed.rows) {
+      const x = excel.perRow.get(row.src_row);
+      if (!x) continue;
+      compared++;
+      const t = attendanceRowTotals(row.days, stayCodes);
+      const counts = FOOTER_CODES.map((c) => t.code_counts[c] ?? 0);
+      if (counts.join() !== FOOTER_CODES.map((c) => x[c] ?? 0).join()) bad.push(`${row.src_row} counts`);
+      const ref = prdFormula((c) => x[c] ?? 0); // Excel's own per-row COUNTIFs, not its (shifted) AS–AV
+      if (t.bed_nights !== ref.bed_night || t.breakfast !== ref.breakfast || t.lunch !== ref.lunch || t.dinner !== ref.dinner) bad.push(`${row.src_row} meals`);
+    }
+    expect(compared).toBe(594);
+    expect(bad).toEqual([]);
   });
-  it.todo('A03-2: occupancy per night == bed-nights per night (R+R1+R2+R3 rows) for 11/01–11/30; 11/04 = 446, 11/19–11/25 = 140');
-  it.todo('A03-2: occupancy per room never exceeds rooms_master capacity, except rows flagged as over-capacity (list them)');
+});
+
+describe('b2. occupancy (PRD §6.2 «Дүүргэлтийн дүрэм») per night from the file + rooms seed', () => {
+  const schedules = fx.schedule as PairedSchedule[];
+  const seedR = seedRooms();
+  const seedNos = new Set(seedR.map((r) => r.room_no));
+  const fileRooms = [...new Set(parsed.rows.map((r) => r.room_no).filter((x): x is string => !!x))];
+  // PRD §5: a room in the attendance file but not in rooms gets auto-added (schema default room_size 4)
+  const autoAdded = fileRooms.filter((r) => !seedNos.has(r));
+  const rooms = [...seedR.map((r) => ({ room_no: r.room_no, room_size: r.room_size })), ...autoAdded.map((room_no) => ({ room_no, room_size: 4 }))];
+  const sizeOf = new Map(rooms.map((r) => [r.room_no, r.room_size]));
+  const groups = pairGroups(schedules);
+
+  const occupantsByRoom = (date: string) => {
+    const m = new Map<string, Occupant[]>();
+    parsed.rows.forEach((r, i) => {
+      const code = r.days[date];
+      if (code && r.room_no) m.set(r.room_no, [...(m.get(r.room_no) ?? []), { employee_id: i, shift_code: r.shift_code, code }]);
+    });
+    return m;
+  };
+  const nights = DATES.map((date) => {
+    const byRoom = occupantsByRoom(date);
+    let occupancy = 0;
+    let merged = 0; // independent: Σ over rooms, pair groups of min(in-rotation shift X, shift Y) — the shift-change exemption
+    let onsiteNoRoom = 0;
+    const over: string[] = [];
+    const overNaive: string[] = []; // raw on-site head count > size (no exemption)
+    for (const [room, occ] of byRoom) {
+      const n = nightOccupancy(occ, schedules, date);
+      occupancy += n;
+      if (occupancyLevel({ room_size: sizeOf.get(room)!, under_repair: 0 }, n) === 'хэтэрсэн') over.push(`${room}:${n}`);
+      const on = occ.filter((o) => isOnsiteCode(o.code));
+      if (on.length > sizeOf.get(room)!) overNaive.push(`${room}:${on.length}`);
+      const inRot = (c: string) =>
+        on.filter((o) => o.shift_code === c && ['R', 'R1'].includes(projectedCode(schedules.find((s) => s.shift_code === c)!, date) ?? '')).length;
+      merged += Math.min(inRot('A'), inRot('D')) + Math.min(inRot('B'), inRot('C'));
+    }
+    for (const r of parsed.rows) if (!r.room_no && r.days[date] && isOnsiteCode(r.days[date])) onsiteNoRoom++;
+    return { date, occupancy, merged, onsiteNoRoom, over: over.sort(), overNaive: overNaive.sort() };
+  });
+  const byDate = (f: (n: (typeof nights)[number]) => unknown) => Object.fromEntries(nights.map((n) => [n.date.slice(8), f(n)]));
+
+  it('rooms: seed has 147 (all size 4); all 103 rooms of the file are in the seed → nothing auto-added', () => {
+    expect(seedR).toHaveLength(147);
+    expect(new Set(seedR.map((r) => r.room_size))).toEqual(new Set([4]));
+    expect(fileRooms).toHaveLength(103); // PRD §2.3
+    expect(autoAdded).toEqual([]);
+  });
+
+  it('per night: Σ room occupancy + on-site without room + merged shift-change pairs == bed-nights (Excel bottom rows)', () => {
+    for (const n of nights) expect([n.date, n.occupancy + n.onsiteNoRoom + n.merged]).toEqual([n.date, excelDay(n.date).bed_night]);
+    // shift-change exemption only on the shift-change nights present in the file: 11/04 A in (D out 11/05),
+    // 11/11 C in (B out 11/12). 11/18 (D in) has no D R1 in the file (D arrivals not pre-filled) → 0.
+    expect(Object.fromEntries(nights.filter((n) => n.merged).map((n) => [n.date.slice(8), n.merged]))).toEqual({ '04': 105, '11': 95 });
+    expect(byDate((n) => n.occupancy)).toEqual({
+      ...Object.fromEntries(['01', '02', '03'].map((d) => [d, 287])), '04': 329,
+      ...Object.fromEntries(['05', '06', '07', '08', '09'].map((d) => [d, 288])), '10': 284, '11': 321,
+      ...Object.fromEntries(['12', '13', '14', '15', '16', '17', '18'].map((d) => [d, 283])),
+      ...Object.fromEntries(['19', '20', '21', '22', '23', '24', '25'].map((d) => [d, 136])),
+      ...Object.fromEntries(['26', '27', '28', '29', '30'].map((d) => [d, 0])),
+    });
+  });
+
+  it('over-capacity rooms per night (size 4) — real file, exempting shift-change nights', () => {
+    expect(byDate((n) => n.over.length)).toEqual({
+      ...Object.fromEntries(['01', '02', '03'].map((d) => [d, 7])), '04': 10,
+      ...Object.fromEntries(['05', '06', '07', '08', '09', '10'].map((d) => [d, 9])), '11': 13,
+      ...Object.fromEntries(['12', '13', '14', '15', '16', '17', '18'].map((d) => [d, 10])),
+      ...Object.fromEntries(['19', '20', '21', '22', '23', '24', '25'].map((d) => [d, 1])),
+      ...Object.fromEntries(['26', '27', '28', '29', '30'].map((d) => [d, 0])),
+    });
+    expect(nights.find((n) => n.date === iso(4))!.over).toEqual(OVER_04);
+    expect(nights.find((n) => n.date === iso(11))!.over).toEqual(OVER_11);
+    expect(nights.find((n) => n.date === iso(19))!.over).toEqual(['736:7']);
+    // without the exemption the shift-change nights would flag far more rooms; on other nights the two agree
+    for (const n of nights) {
+      if (n.merged) expect([n.date, n.overNaive.length > n.over.length]).toEqual([n.date, true]);
+      else expect([n.date, n.overNaive]).toEqual([n.date, n.over]);
+    }
+    expect(byDate((n) => n.overNaive.length)).toMatchObject({ '04': OVER_NAIVE_04, '11': OVER_NAIVE_11 });
+  });
+
+  it('pair groups from the room → shifts in the file: A+D 42, B+C 28 rooms (both shifts present), 18 skewed (PRD §6.2)', () => {
+    const roomShifts = new Map<string, Set<string>>();
+    for (const r of parsed.rows) if (r.room_no && r.shift_code) roomShifts.set(r.room_no, new Set([...(roomShifts.get(r.room_no) ?? []), r.shift_code]));
+    const warnings = skewedRoomWarnings(rooms, roomShifts, schedules);
+    expect(warnings).toHaveLength(18);
+    const skewed = warnings.map((w) => /^Өрөө (\S+):/.exec(w)![1]).sort();
+    expect(skewed).toEqual(SKEWED_ROOMS);
+    const rotating = (room: string) => [...(roomShifts.get(room) ?? [])].filter((c) => groups.has(c));
+    const inGroup = (g: string) => fileRooms.filter((r) => !skewed.includes(r) && rotating(r).length && groups.get(rotating(r)[0]) === g);
+    const both = (g: string) => inGroup(g).filter((r) => g.split('+').every((c) => roomShifts.get(r)!.has(c)));
+    // PRD's 42 / 28 = rooms that hold BOTH paired shifts; counting rooms with only one of the pair gives 50 / 30
+    expect({ AD: both('A+D').length, BC: both('B+C').length }).toEqual({ AD: 42, BC: 28 });
+    expect({ AD: inGroup('A+D').length, BC: inGroup('B+C').length }).toEqual({ AD: 50, BC: 30 });
+    expect(inGroup('A+D').filter((r) => !both('A+D').includes(r)).sort()).toEqual(['101', '102', '816', '834', '902', '909', '910', '911']);
+    expect(inGroup('B+C').filter((r) => !both('B+C').includes(r)).sort()).toEqual(['104', '906']);
+    // the other 5 rooms hold no scheduled shift: S, BUS (driver rooms 912/913), W
+    expect(fileRooms.filter((r) => !rotating(r).length).sort()).toEqual(['716', '815', '912', '913', '924']);
+  });
 });
 
 describe('c. schedule autofill (A03-1) reproduces the pre-filled days through the 25th', () => {
@@ -309,3 +443,12 @@ describe('d. A02-3 import pipeline (worker/api/import → D1)', () => {
   it.todo('re-import idempotency: second commit of the same bytes → added 0, changed 0, unchanged == first total; change_log unchanged');
   it.todo('re-import after a manual edit (source=гараар) → that day reported as conflict, not overwritten (PRD §3 rule 4)');
 });
+
+/** Measured 2026-12-09 from docs/Өрөө бүртгэл.xlsx (room:occupancy after the shift-change exemption, size 4). */
+const OVER_04 = ['702:5', '729:5', '736:6', '740:5', '741:5', '743:5', '923:6', '924:5', '934:5', '941:6'];
+const OVER_11 = ['705:5', '706:6', '708:5', '710:7', '715:5', '736:7', '740:5', '821:5', '824:7', '927:5', '934:7', '941:5', '945:5'];
+const OVER_NAIVE_04 = 42; // A R1 + D R head count, no exemption
+const OVER_NAIVE_11 = 42;
+/** skewedRoomWarnings on the file (PRD §6.2 «хазайсан 18 өрөө») */
+/** (824/826 are the new-hire rooms — mixed shifts there are expected but still warned) */
+const SKEWED_ROOMS = ['105', '707', '725', '735', '741', '742', '821', '824', '826', '901', '904', '905', '907', '922', '923', '929', '941', '945'];

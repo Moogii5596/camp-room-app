@@ -40,4 +40,8 @@ const salt = crypto.getRandomValues(new Uint8Array(16));
 const material = `${username.trim().toLowerCase()}\u0000${password}`;
 const key = await crypto.subtle.importKey('raw', enc.encode(material), 'PBKDF2', false, ['deriveBits']);
 const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: ITER }, key, 256);
-process.stdout.write(['pbkdf2-sha256', ITER, b64url(salt), b64url(new Uint8Array(bits))].join('$') + '\n');
+const hash = ['pbkdf2-sha256', ITER, b64url(salt), b64url(new Uint8Array(bits))].join('$');
+// stdout = цэвэр утга (`wrangler secret put`-д pipe хийнэ). stderr = `.dev.vars`-д хуулах мөр:
+// dotenv `$...`-г хувьсагч гэж задалдаг тул `\$` болгож escape хийнэ.
+process.stderr.write(`.dev.vars мөр:\nAUTH_HASH=${hash.replaceAll('$', '\\$')}\n`);
+process.stdout.write(hash + '\n');

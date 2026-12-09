@@ -536,11 +536,15 @@ export interface ImportDryRunResponse {
   /** Хазайсан өрөөний анхааруулга (A+D / B+C-ээс өөр) */
   warnings: string[];
   /**
-   * Ээлж солилцоо: БАЙГАА ажилтны ээлжийн код файлд DB-ээс өөр (DB null → файлын утга орно) — хэрэглэгч мөр бүрээр
-   * «солих / хэвээр» сонгоно (`ImportCommitRequest.shift_code_choices`). Автоматаар хэзээ ч солихгүй
+   * Ээлж солилцоо: БАЙГАА ажилтны ээлжийн код файлд DB-ээс өөр (DB null бол old = null гэж жагсаана) — хэрэглэгч
+   * мөр бүрээр «солих / хэвээр» сонгоно (`ImportCommitRequest.shift_code_choices`). Автоматаар хэзээ ч солихгүй
    * (хэрэглэгчийн шийдвэр 2026-12-09). Үргэлж байна; ирцэд (attendance) хоосон [].
    * Шинэ ажилтан энд орохгүй (файлын shift_code-оор үүснэ). Танигдаагүй (shift_codes-д байхгүй) код энд орохгүй —
    * unknown_code зөрчлөөр гарна. Ажилтан бүрт нэг entry.
+   * Хуваарьтай → хуваарьгүй код руу (жнь A → NEW) зөрүү ч ЭНД ОРНО (одоогийн plan.ts зөвхөн анхааруулаад солихгүй
+   * байгааг орлоно) — хэрэглэгч шийднэ, `apply: true` бол бичнэ.
+   * Stays төлөвлөлт (R1/D1, явах өдөр — plan.ts `row.shift_code ?? emp.shift_code`) сонголтоос ҮЛ ХАМААРАН файлын мөрийг
+   * дагана (хүн файлд байгаагаар бодитоор ирж/явна); «хэвээр» = зөвхөн employees.shift_code өөрчлөгдөхгүй.
    */
   shift_code_changes: ShiftCodeChange[];
 }
@@ -549,6 +553,7 @@ export interface ImportDryRunResponse {
  * Ээлж солилцооны файл дахь ээлжийн кодын зөрүү (нэг ажилтан = нэг entry).
  * Файлд ажилтан хэд хэдэн мөрөнд гарч, кодууд нь зөрвөл: хамгийн сүүлийн `date`-тэй мөрийн (тэнцвэл хамгийн их
  * src_row) хоосон биш, танигдсан shift_code-ыг `new` болгоно. Тэр утга DB-тэй тэнцүү бол entry гарахгүй.
+ * (Санаатай өөрчлөлт: одоогийн plan.ts нь firstNonNull — src_row-оор эхний хоосон биш утгыг авдаг.)
  */
 export interface ShiftCodeChange {
   employee_id: number;
@@ -596,11 +601,11 @@ export interface ImportCommitResponse {
   /**
    * Ээлж солилцоо: өмнөх импортоос сунгагдсан, одоо явах/OVERTIME-д байхгүй ажилтнууд (шийдвэр асуух).
    * `since` = тухайн ажилтны хамгийн сүүлийн shift_changes kind='overtime' мөрийн огноо (сунгасан өдөр).
-   * `shift_change_date` = энэ импортын ээлж солих өдөр (файлын хамгийн эрт `date`; ажилтан түүнээс хойш R хэвээр
-   * байгаа тул асууж байгаа) — «буух» шийдвэрийн D1-ийн default. Клиент `OvertimeDecisionsRequest.decisions[].date`-д
-   * буцааж илгээнэ. Хуучин Worker илгээхгүй байж болно (optional).
+   * `leave_date_default` = «буух» шийдвэрийн D1 өдөр — UI урьдчилан бөглөнө; сервер `date`-гүй үед яг энэ утгыг
+   * ашиглана (`OvertimeDecisionsRequest.decisions[].date`-ийн default дүрэм). PRD §2.9: Лхагва R үргэлжилж, D1 = Пүрэв.
+   * Хуучин Worker илгээхгүй байж болно (optional).
    */
-  pending_overtime_decisions: Array<{ employee_id: number; label: string; since: IsoDate; shift_change_date?: IsoDate }>;
+  pending_overtime_decisions: Array<{ employee_id: number; label: string; since: IsoDate; leave_date_default?: IsoDate }>;
   /** Ээлж солилцоо: жолоочийн тоо асуух эсэх */
   ask_drivers: boolean;
 }
@@ -616,12 +621,13 @@ export interface OvertimeDecisionsRequest extends WriteMeta {
     /** Зөвхөн 'extend': сунгалтын сүүлийн өдөр. today ≤ until ≤ today+35 (MAX_EXTEND_DAYS), эс бөгөөс 400. */
     until?: IsoDate;
     /**
-     * Зөвхөн 'leave': явах (D1) өдөр. 'extend'-тэй хамт → 400 validation.
-     * Default (байхгүй бол) = тухайн ажилтны ээлж солих өдөр: шийдвэрийг асуусан ShiftChange импортын
-     * `pending_overtime_decisions[].shift_change_date` (= тэр импортын файлын хамгийн эрт огноо). Сервер үүнийг
-     * request-гүйгээр олохдоо: `since`-ээс (тухайн ажилтны сүүлийн 'overtime' shift_changes огноо) хойших, буцаагдаагүй
-     * хамгийн сүүлийн shift_change импортын shift_changes мөрүүдийн MIN(date); олдохгүй бол хуучин дүрэм
-     * overtimeLeaveDay(stays, today) (өнөөдрөөс хойш төлөвлөсөн анхны D, үгүй бол маргааш).
+     * Зөвхөн 'leave': D1 өдөр (явах өдөр; R өмнөх өдөр хүртэл үргэлжилнэ). 'extend'-тэй хамт → 400 validation.
+     * Default (байхгүй бол) = `pending_overtime_decisions[].leave_date_default`-тэй ЯГ ижил дүрэм: шийдвэрийг асуусан
+     * ShiftChange импорт (= `since`-ээс хойших, буцаагдаагүй хамгийн сүүлийн shift_change импорт) дахь төлөвлөсөн D1:
+     *   1) тэр импортын shift_changes kind='out' мөрүүдээс ажилтны employees.shift_code-тэй ижил shift_code-той мөрүүдийн MIN(date);
+     *   2) байхгүй бол тэр импортын аливаа kind='out' мөрийн MIN(date);
+     *   3) байхгүй бол хуучин дүрэм overtimeLeaveDay(stays, today) (өнөөдрөөс хойш төлөвлөсөн анхны D, үгүй бол маргааш).
+     * (Одоогийн Worker үргэлж 3)-ыг хэрэглэдэг.)
      * Шалгалт: since < date ≤ today+35 (сунгасан өдрөөс хойш; өнгөрсөн өдөр байж болно — ээлж солих өдөр өнгөрсний
      * дараа шийдвэр гаргах); эс бөгөөс 400 validation. date-ээс хойших R-ийг хасна (гараар зассан өдрийг дарахгүй),
      * shift_changes kind='out' мөр нь энэ date-тэй бичигдэнэ.

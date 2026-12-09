@@ -12,6 +12,7 @@ export { attendanceSheetName, buildAttendanceSheet, daysInMonth } from './attend
 export type { AttendanceReportInput, AttendanceReportRow } from './attendanceSheet';
 export { buildChangesSheet, CHANGES_SHEET_NAME, toUb } from './changesSheet';
 export { buildSummarySheet, SUMMARY_SHEET_NAME } from './summarySheet';
+export { clipAttendance, monthsInRange } from './period';
 export { MEAL_COLUMNS, orderCodes, TEMPLATE_CODE_ORDER } from './codes';
 export type { StayCodeFlags } from './codes';
 
@@ -19,6 +20,8 @@ export interface ReportInput {
   /** GET /api/settings → stay_codes (хоол / ор хоногийн туг, баганын жагсаалт) */
   stayCodes: readonly StayCodeFlags[];
   attendance?: AttendanceReportInput;
+  /** Хугацаагаар тайланд: сар бүрийн «Ирц» (attendance-ийн оронд эсвэл нэмэлтээр) */
+  attendanceMonths?: AttendanceReportInput[];
   changes?: ChangesReportResponse;
   summary?: SummaryReportResponse;
   summaryOptions?: SummarySheetOptions;
@@ -30,6 +33,9 @@ export function buildReportWorkbook(input: ReportInput): XLSX.WorkBook {
   const wb = XLSX.utils.book_new();
   if (input.attendance) {
     XLSX.utils.book_append_sheet(wb, buildAttendanceSheet(input.attendance, input.stayCodes), attendanceSheetName(input.attendance.month));
+  }
+  for (const a of input.attendanceMonths ?? []) {
+    XLSX.utils.book_append_sheet(wb, buildAttendanceSheet(a, input.stayCodes), attendanceSheetName(a.month));
   }
   if (input.changes) XLSX.utils.book_append_sheet(wb, buildChangesSheet(input.changes), CHANGES_SHEET_NAME);
   if (input.summary) {

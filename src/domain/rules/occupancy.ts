@@ -1,5 +1,6 @@
-// Өрөөний дүүргэлт (PRD §6.2 «Дүүргэлтийн дүрэм», хэрэглэгч 2026-12-09 шийдсэн): тухайн шөнө хонож буй хүн,
-// маргааш өглөө D1-ээр (ээлжийн автобус) явах хүнийг тоолохгүй. Ирсэн (R1) + сунгасан (OVERTIME) хүн тоологдоно.
+// Өрөөний дүүргэлт (PRD §6.2 «Дүүргэлтийн дүрэм», хэрэглэгч 2026-12-09 шийдсэн): тухайн шөнө хонож буй хүн тоологдоно;
+// ээлж солих шөнө (өрөөнд R1 ирэгч байгаа) маргааш өглөө D1-ээр (ээлжийн автобус) явах БҮХ хүнийг тоолохгүй.
+// Ирсэн (R1) + сунгасан (OVERTIME) хүн тоологдоно.
 // Хос ээлжээс ИХ-ийг авахгүй. Хос ээлж (A+D, B+C = хоёр ээлж хоёулаа байрладаг өрөө) — shift_schedule-аас.
 import type { OccupancyLevel } from '../types/api';
 import type { Bit, IsoDate, RoomRow } from '../types/db';
@@ -19,6 +20,8 @@ export interface Occupant {
 
 /** Маргааш өглөө ээлжийн автобусаар явах код (PRD §2.2) */
 export const SHIFT_BUS_DEPARTURE = 'D1';
+/** Ээлжийн автобусаар ирэх код (PRD §2.2) — өрөөнд байвал тэр шөнө тухайн өрөөнд ээлж солигдож байна */
+export const SHIFT_BUS_ARRIVAL = 'R1';
 
 /**
  * Хос ээлжийн бүлэг: ээлж → бүлгийн нэр ('A+D'). pair_code-оор холбогдсон ээлжүүд нэг бүлэгт
@@ -52,18 +55,20 @@ export function pairGroups(schedules: readonly PairedSchedule[]): Map<string, st
 }
 
 /**
- * Тухайн шөнийн дүүргэлт (PRD §6.2): тэр шөнө хонож буй (R, R1–R3) хүн, D-код тоологдохгүй;
- * маргааш D1-ээр явах (next_code = 'D1') хүнийг тоолохгүй — ээлж солих шөнө шинээр ирсэн R1 ба
- * сунгасан хүн тоологдоно (жнь 706: 6 хүн → хэтэрсэн). Ажилтныг нэг л удаа.
+ * Тухайн шөнийн дүүргэлт (PRD §6.2): тэр шөнө хонож буй (R, R1–R3) хүн, D-код тоологдохгүй.
+ * Ээлж солих шөнө = тухайн өрөөнд R1 ирэгч байгаа шөнө: тэр өрөөнд маргааш D1-ээр явах (next_code = 'D1') бүх хүнийг
+ * (ээлж нь дуусч буй эсэх хамаагүй — N, W, NEW, эрт явагч, R1 ирээд маргааш явагч) тоолохгүй. R1 ирэгчгүй өрөөнд
+ * D1-ээр явагч тоологдоно. Шинээр ирсэн R1 ба сунгасан хүн тоологдоно (жнь 706 11/04: 6 хүн → хэтэрсэн). Ажилтныг нэг л удаа.
  * `schedules`, `date` нь хуучин дуудлагатай нийцүүлэхэд үлдсэн (одоо ашиглахгүй).
  */
 export function nightOccupancy(occupants: readonly Occupant[], _schedules?: readonly PairedSchedule[], _date?: IsoDate): number {
+  const swap = occupants.some((o) => o.code === SHIFT_BUS_ARRIVAL);
   const seen = new Set<number>();
   let total = 0;
   for (const o of occupants) {
     if (seen.has(o.employee_id)) continue;
     seen.add(o.employee_id);
-    if (!isOnsiteCode(o.code) || o.next_code === SHIFT_BUS_DEPARTURE) continue;
+    if (!isOnsiteCode(o.code) || (swap && o.next_code === SHIFT_BUS_DEPARTURE)) continue;
     total++;
   }
   return total;

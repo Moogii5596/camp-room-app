@@ -136,6 +136,16 @@ describe('дүүргэлт (PRD §6.2)', () => {
     expect(occupancyLevel({ room_size: 4, under_repair: 0 }, n)).toBe('хэтэрсэн');
   });
 
+  it('өрөөнд R1 ирэгчгүй бол маргааш D1-ээр явагч тоологдоно (тэр өрөөнд ээлж солигдохгүй)', () => {
+    const leaving = occ('N', 'R', 2).map((o) => ({ ...o, next_code: 'D1' }));
+    expect(nightOccupancy([...leaving, ...occ('A', 'R', 3, 10)])).toBe(5);
+  });
+
+  it('R1 ирэгчтэй өрөөнд ээлж нь дуусаагүй (N, W, NEW, эрт явагч) D1-ээр явагч ч тоологдохгүй', () => {
+    const early = [...occ('N', 'R', 1), ...occ('W', 'R', 1, 1), ...occ('NEW', 'R', 1, 2), ...occ('B', 'R', 1, 3)].map((o) => ({ ...o, next_code: 'D1' }));
+    expect(nightOccupancy([...early, ...occ('A', 'R1', 3, 10), ...occ('C', 'R', 2, 20).map((o) => ({ ...o, next_code: 'R' }))])).toBe(5);
+  });
+
   it('хос ээлж хоёулаа (ээлж солих бус шөнө) — ИХ-ийг авахгүй, нийлж тоологдоно', () => {
     expect(nightOccupancy([...occ('A', 'R', 3), ...occ('D', 'R', 2, 10)])).toBe(5);
   });
@@ -161,7 +171,7 @@ describe('дүүргэлт (PRD §6.2)', () => {
     expect(occupancyLevel({ room_size: 4, under_repair: false }, 3)).toBe('сул');
   });
 
-  it('бодит ирцийн файл: маргааш D1-ээр явах хүнийг тоолохгүй (ээлж солих шөнө)', () => {
+  it('бодит ирцийн файл: R1 ирэгчтэй өрөөнд маргааш D1-ээр явах хүнийг тоолохгүй; хэтэрсэн 11/04 = 10, 11/11 = 16', () => {
     const res = parseAttendanceFile(readFileSync(resolve(__dirname, '../../../docs/Өрөө бүртгэл.xlsx')));
     const next = (date: string) => {
       const d = new Date(`${date}T00:00:00Z`);
@@ -178,22 +188,27 @@ describe('дүүргэлт (PRD §6.2)', () => {
       let sum = 0;
       let onsite = 0;
       let leaving = 0;
+      let over = 0;
       for (const [, o] of byRoom) {
         const n = nightOccupancy(o);
         const on = o.filter((x) => isOnsiteCode(x.code));
-        const lv = on.filter((x) => x.next_code === 'D1').length;
+        const swap = o.some((x) => x.code === 'R1');
+        const lv = swap ? on.filter((x) => x.next_code === 'D1').length : 0;
         expect(n).toBe(on.length - lv);
         sum += n;
+        if (n > 4) over++;
         onsite += on.length;
         leaving += lv;
       }
-      return { sum, onsite, leaving, rooms: byRoom };
+      return { sum, onsite, leaving, over, rooms: byRoom };
     };
     // 11/4 (A ирэх, D маргааш явах): хонож буй 434-өөс маргааш D1-ээр явах хүн хасагдана
     const n04 = night('2026-11-04');
     expect(n04.onsite).toBe(434);
     expect(n04.sum).toBe(n04.onsite - n04.leaving);
-    expect(n04.leaving).toBeGreaterThan(100);
+    expect(n04.leaving).toBe(130); // зөвхөн R1 ирэгчтэй өрөөнд (хэрэглэгч 2026-12-09)
+    expect(n04.over).toBe(10);
+    expect(night('2026-11-11').over).toBe(16);
   });
 
   it('хазайсан өрөөний анхааруулга', () => {

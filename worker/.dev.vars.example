@@ -1,6 +1,6 @@
 # Хуулж `worker/.dev.vars` болгоно (commit-д ✖). Бодит утга зөвхөн `wrangler secret put`-аар.
 # AUTH_HASH: node scripts/auth/hash-password.mjs <нэр>  (нууц үгийг stdin-ээр асууна)
-# AUTH_HASH-ийн `$`-г `\$` болгоно (dotenv задлахгүйн тулд) — скрипт stderr-д бэлэн мөр хэвлэнэ
+# AUTH_HASH-ийг single quote-оор: AUTH_HASH='pbkdf2-sha256$...' (`\$` escape ажиллахгүй) — скрипт stderr-д бэлэн мөр хэвлэнэ
 AUTH_HASH=
 # SESSION_SECRET: node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 SESSION_SECRET=

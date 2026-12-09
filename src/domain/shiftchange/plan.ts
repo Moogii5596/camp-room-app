@@ -16,13 +16,12 @@
 //  - Утас, хэлтсийг ажилтанд шинэчилнэ; ID-гүй ажилтанд жинхэнэ ID орвол онооно.
 // Мөчлөг, R бөглөх/хасах = `src/domain/schedule` (StayPlanner); ID/нэр = `src/domain/import`.
 import { empCodeKey } from '../import';
+import { overtimeWindow } from '../rules/overtime';
 import {
   AUTO,
   departureForArrival,
   isArrivalCode,
   isDepartureCode,
-  nextChangeDay,
-  nextDeparture,
   shiftsArrivingOn,
   StayPlanner,
   type DayStay as PlannerDay,
@@ -285,9 +284,6 @@ export function planShiftChange(input: ShiftChangePlanInput): ShiftChangePlan {
     staysByEmp.set(s.employee_id, m);
   }
   const stay_ops: ShiftChangeStayOp[] = [];
-  /** Ээлж солих (аль нэг ээлж ирэх) өдрийн дараах хамгийн ойрын явах өдөр — overtime-ийн төлөвлөсөн D1 */
-  const nextAnyDeparture = (after: IsoDate): IsoDate | null =>
-    schedules.map((s) => nextDeparture(s, after)).sort()[0] ?? null;
 
   for (const [, list] of groups) {
     const ref = list[0].ref;
@@ -337,17 +333,17 @@ export function planShiftChange(input: ShiftChangePlanInput): ShiftChangePlan {
         const code = isDepartureCode(note) ? note : 'D1';
         apply(row.src_row, (force) => planner.depart({ date: d, code, source: SHIFT_CHANGE_SOURCE, room_no, force }));
       } else {
-        const until = nextChangeDay(schedules, d);
-        if (!until) {
+        // Сунгалтын хугацаа (ээлж солих өдөр хүртэл + төлөвлөсөн D1) = rules/overtime (сунгах шийдвэртэй нэг тооцоо)
+        const win = overtimeWindow(schedules, d);
+        if (!win) {
           warnings.push(`Мөр ${row.src_row}: ${who} — ээлжийн хуваарь тохируулаагүй, OVERTIME-ийг зөвхөн ${d}-нд.`);
           apply(row.src_row, (force) => planner.extend({ from: d, until: d, source: SHIFT_CHANGE_SOURCE, room_no, force }));
           continue;
         }
-        const leave = nextAnyDeparture(until)!;
         apply(row.src_row, (force) => {
-          planner.extend({ from: d, until, source: SHIFT_CHANGE_SOURCE, room_no, force });
+          planner.extend({ from: d, until: win.until, source: SHIFT_CHANGE_SOURCE, room_no, force });
           // extend нь явалтыг үүсгэдэггүй → дараагийн явах өдрийн D1-ийг төлөвлөсөн (planned=1, автомат) гэж нэмнэ
-          planner.depart({ date: leave, code: 'D1', source: AUTO, planned: 1, force });
+          planner.depart({ date: win.leave, code: 'D1', source: AUTO, planned: 1, force });
         });
       }
     }

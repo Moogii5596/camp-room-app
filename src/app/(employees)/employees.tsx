@@ -13,7 +13,6 @@ import { EmployeeRow } from '@/components/employees/employee-row';
 import { EmployeeSegments, goEmployee, goMovements } from '@/components/employees/nav';
 import { PasteLookupSheet } from '@/components/employees/paste-lookup-sheet';
 import { useDebounced } from '@/components/employees/use-debounced';
-import { ubToday } from '@/components/format';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { Button } from '@/components/ui/button';
@@ -24,16 +23,16 @@ import type { EmployeeDto } from '@/domain/types/api';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
+// Дутуу бүлэг — серверт шүүнэ (no_room / no_id / no_shift), «Цааш» шүүсэн жагсаалтаар хуудаслана
 type Group = '' | 'no_room' | 'no_id' | 'no_shift';
-const GROUPS: Array<{ key: Exclude<Group, ''>; label: string; test: (e: EmployeeDto) => boolean }> = [
-  { key: 'no_room', label: 'Өрөөгүй', test: (e) => !e.current_room_no },
-  { key: 'no_id', label: 'ID-гүй', test: (e) => !e.emp_code },
-  { key: 'no_shift', label: 'Ээлжгүй', test: (e) => !e.shift_code },
+const GROUPS: Array<{ key: Exclude<Group, ''>; label: string }> = [
+  { key: 'no_room', label: 'Өрөөгүй' },
+  { key: 'no_id', label: 'ID-гүй' },
+  { key: 'no_shift', label: 'Ээлжгүй' },
 ];
 
 export default function EmployeesScreen() {
   const t = useTheme();
-  const today = ubToday();
   const [text, setText] = useState('');
   const q = useDebounced(text.trim());
   const [shift, setShift] = useState('');
@@ -45,11 +44,18 @@ export default function EmployeesScreen() {
   const [pg, setPg] = useState<{ key: string; cursor?: string; prev: EmployeeDto[] }>({ key: baseKey, prev: [] });
   const cur = pg.key === baseKey ? pg : { key: baseKey, cursor: undefined, prev: [] as EmployeeDto[] };
   const list = useApi('GET /api/employees', {
-    query: { q: q || undefined, shift_code: shift || undefined, date: today, limit: group ? 200 : 50, cursor: cur.cursor },
+    query: {
+      q: q || undefined,
+      shift_code: shift || undefined,
+      no_room: group === 'no_room' || undefined,
+      no_id: group === 'no_id' || undefined,
+      no_shift: group === 'no_shift' || undefined,
+      limit: 50,
+      cursor: cur.cursor,
+    },
   });
   const loaded = list.data ? (list.loading && cur.cursor ? cur.prev : [...cur.prev, ...list.data.items]) : [];
   const groupDef = GROUPS.find((g) => g.key === group);
-  const items = groupDef ? loaded.filter(groupDef.test) : loaded;
   const nextCursor = list.loading ? null : (list.data?.next_cursor ?? null);
   const state = { ...list, data: list.data ? { ...list.data, items: loaded } : undefined };
 
@@ -128,25 +134,25 @@ export default function EmployeesScreen() {
           state={state}
           isEmpty={(d) => d.items.length === 0 && !d.next_cursor}
           empty={
-            q || shift
-              ? { title: 'Олдсонгүй', hint: q ? `«${q}» гэсэн ажилтан алга.` : 'Энэ ээлжид ажилтан алга.' }
+            q || shift || groupDef
+              ? { title: 'Олдсонгүй', hint: `${q ? `«${q}» гэсэн` : shift ? 'Энэ ээлжид' : ''}${groupDef ? ` «${groupDef.label}»` : ''} ажилтан алга.`.trim() }
               : { title: 'Ажилтан алга', hint: 'Ирцийн файл импортлох эсвэл шинээр нэмнэ үү.', action: <Button title="+ Шинэ ажилтан" onPress={() => setAdding(true)} /> }
           }>
           {() => (
             <FlatList
-              data={items}
+              data={loaded}
               keyExtractor={(e) => String(e.id)}
               contentContainerStyle={styles.list}
               keyboardShouldPersistTaps="handled"
               ListHeaderComponent={
                 <ThemedText type="small" themeColor="textSecondary">
-                  {items.length} ажилтан{groupDef ? ` (${groupDef.label}, ачаалсан ${loaded.length}-аас)` : ''}
+                  {loaded.length} ажилтан{groupDef ? ` (${groupDef.label})` : ''}
                   {nextCursor ? ' · цааш бий' : ''}
                 </ThemedText>
               }
               ListEmptyComponent={
                 <ThemedText type="small" themeColor="textSecondary" style={styles.center}>
-                  {groupDef ? `Ачаалсан хэсэгт «${groupDef.label}» ажилтан алга.` : 'Олдсонгүй.'}
+                  Олдсонгүй.
                 </ThemedText>
               }
               renderItem={({ item }) => (
@@ -180,7 +186,7 @@ export default function EmployeesScreen() {
                 onPress={() =>
                   setSelected((m) => {
                     const n = new Map(m);
-                    items.forEach((e) => n.set(e.id, e));
+                    loaded.forEach((e) => n.set(e.id, e));
                     return n;
                   })
                 }

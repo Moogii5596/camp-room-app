@@ -54,6 +54,19 @@ export function cachedCall<T>(path: string, loader: () => Promise<T>): Promise<C
   return getOffline().cache.call(path, loader);
 }
 
+/**
+ * Гарах үед төхөөрөмж дээрх өгөгдлийг устгана: уншилтын кэш, засварын дараалал, зөрчил, meta (IndexedDB) +
+ * Service Worker-ийн `pages-*` кэш (навигацийн HTML). Shell/static кэш (өгөгдөлгүй) үлдэнэ.
+ */
+export async function clearOfflineData(): Promise<void> {
+  const { engine, cache } = getOffline();
+  await Promise.all([engine.resetForLogout(), cache.clear()]);
+  if (typeof caches !== 'undefined') {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((k) => k.startsWith('pages-')).map((k) => caches.delete(k)));
+  }
+}
+
 export const enqueue = (input: EnqueueInput) => getOffline().engine.enqueue(input);
 export const flush = (): Promise<FlushResult> => getOffline().engine.flush();
 export const resolveConflict = (id: string, action: 'keep_server' | 'retry_mine', patch?: { body?: Record<string, unknown> }) =>

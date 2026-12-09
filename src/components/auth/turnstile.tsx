@@ -44,6 +44,7 @@ export function Turnstile({ siteKey, onToken, onError, resetKey }: { siteKey: st
         if (cancelled || !window.turnstile) return;
         widget = window.turnstile.render(`#${id}`, {
           sitekey: siteKey,
+          action: 'login', // сервер siteverify-ийн action-тай тулгана (worker/src/auth/turnstile.ts)
           callback: (t: string) => onToken(t),
           'expired-callback': () => onToken(null),
           'error-callback': () => {

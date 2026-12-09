@@ -41,10 +41,12 @@ function localSql(query: string): Array<Record<string, unknown>> {
 
 function httpPipeline(base: string): ImportPipeline {
   let cookie: string | null = null;
+  const origin = new URL(base).origin;
   const login = async () => {
     const r = await fetch(`${base}/api/auth/login`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      // CSRF шалгалт: бичих хүсэлтэд Origin (= base) шаардлагатай
+      headers: { 'content-type': 'application/json', origin },
       body: JSON.stringify({ username: process.env.DEV_USER || 'dev', password: process.env.DEV_PASS || 'devpass-local-1', turnstile_token: 'x' }),
     });
     if (!r.ok) throw new Error(`login ${r.status} ${await r.text()}`);
@@ -58,7 +60,7 @@ function httpPipeline(base: string): ImportPipeline {
       const send = () =>
         fetch(`${base}${path}`, {
           method,
-          headers: { cookie: cookie!, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+          headers: { cookie: cookie!, origin, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
           body: body === undefined ? undefined : JSON.stringify(body),
         });
       let r = await send();

@@ -61,11 +61,15 @@ async function newContext(opts: { viewport?: { w: number; h: number }; device?: 
   return { context, page, errors };
 }
 
-/** JSON API call with the page's session cookie (page.request shares the context's cookie jar). */
+/**
+ * JSON API call with the page's session cookie (page.request shares the context's cookie jar).
+ * page.request is not a browser fetch: send the page's Origin like a real same-origin fetch would (CSRF guard, S5).
+ */
 async function apiCall<T = any>(page: any, method: string, path: string, body?: unknown): Promise<T> {
+  const origin = new URL(BASE).origin;
   const res = await page.request.fetch(`${BASE}${path}`, {
     method,
-    ...(body === undefined ? {} : { data: body, headers: { 'content-type': 'application/json' } }),
+    ...(body === undefined ? { headers: { origin } } : { data: body, headers: { origin, 'content-type': 'application/json' } }),
   });
   const text = await res.text();
   if (!res.ok()) throw new Error(`${method} ${path} → ${res.status()} ${text.slice(0, 1000)}`);

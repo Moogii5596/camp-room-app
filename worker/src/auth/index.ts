@@ -1,18 +1,19 @@
 // Нэвтрэлт (A01-2, PRD §4.1): /api/auth/*, session шалгалт, Origin шалгалт, noindex толгой.
 import type { AuthErrorBody, AuthErrorCode, LoginRequest, LoginResponse, LogoutResponse, MeResponse } from '../../../src/domain/types/auth';
 import { verifyCredentials } from './crypto';
-import { type AttemptStore, d1AttemptStore, lockedFor } from './rateLimit';
-import { AUTH_FAILURE_WINDOW_S } from '../../../src/domain/types/auth';
+import { type AttemptStore, d1AttemptStore, lockedFor, recordAttempt } from './rateLimit';
 import {
-  SESSION_COOKIE,
   SESSION_TTL_S,
+  type SessionStore,
   clearSessionCookie,
   createSessionToken,
+  d1SessionStore,
   readCookie,
   sessionCookie,
+  sessionCookieName,
   verifySessionToken,
 } from './session';
-import { type TurnstileVerifier, createTurnstileVerifier } from './turnstile';
+import { type TurnstileVerifier, createTurnstileVerifier, isTestTurnstileSecret } from './turnstile';
 
 /** Secret-ууд: `wrangler secret put` (prod), `.dev.vars` (local). Кодонд, commit-д ✖. */
 export interface AuthEnv {
@@ -29,8 +30,12 @@ export interface AuthEnv {
 export interface AuthDeps {
   now?: () => number; // unix s
   attempts?: AttemptStore;
+  sessions?: SessionStore;
   turnstile?: TurnstileVerifier;
 }
+
+/** Login body-ийн дээд хэмжээ (байт) */
+export const LOGIN_MAX_BYTES = 4096;
 
 const PUBLIC_API = new Set(['/api/health', '/api/auth/login', '/api/auth/logout', '/api/auth/me']);
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -42,6 +47,8 @@ const MESSAGES: Record<AuthErrorCode, string> = {
   forbidden_origin: 'Зөвшөөрөгдөөгүй эх сурвалж.',
   rate_limited: 'Олон удаа буруу оролдсон. Түр хүлээгээд дахин оролдоно уу.',
   validation: 'Нэр, нууц үг, робот шалгалт шаардлагатай.',
+  too_large: 'Хүсэлт хэт том.',
+  unsupported_media_type: 'Хүсэлт JSON байх ёстой.',
   internal: 'Нэвтрэлтийн тохиргоо дутуу байна.',
 };
 
@@ -75,34 +82,60 @@ export const attemptKey = (ip: string): string => {
 const clientIp = (request: Request) =>
   request.headers.get('cf-connecting-ip') ?? request.headers.get('x-real-ip') ?? 'unknown';
 
+const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
+const isLocalHost = (url: URL) => LOCAL_HOSTS.includes(url.hostname);
+
 /** Secure-г үндсэндээ тавина; зөвхөн local http (localhost/127.0.0.1) дээр орхино. */
 const isSecure = (request: Request) => {
   const url = new URL(request.url);
-  return url.protocol === 'https:' || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  return url.protocol === 'https:' || !isLocalHost(url);
 };
 
 const nowS = () => Math.floor(Date.now() / 1000);
+const sessionsOf = (env: AuthEnv, deps: AuthDeps) => deps.sessions ?? d1SessionStore(env.DB);
 
-/** Session хүчинтэй бол дуусах хугацаа (unix s), эс бөгөөс null. */
-export const sessionExpiry = async (request: Request, env: AuthEnv, now: number): Promise<number | null> => {
-  const token = readCookie(request, SESSION_COOKIE);
+/** Cookie-ийн гарын үсэг + хугацаа зөв бол `{ id, exp }` (DB шалгахгүй). */
+const signedSession = async (request: Request, env: AuthEnv, now: number) => {
+  const token = readCookie(request, sessionCookieName(isSecure(request)));
   if (!token || !env.SESSION_SECRET) return null;
   return verifySessionToken(env.SESSION_SECRET, token, now);
 };
 
+/** Session хүчинтэй (гарын үсэг + D1 `sessions`-д байгаа) бол дуусах хугацаа (unix s), эс бөгөөс null. */
+export const sessionExpiry = async (request: Request, env: AuthEnv, now: number, deps: AuthDeps = {}): Promise<number | null> => {
+  const s = await signedSession(request, env, now);
+  if (!s) return null;
+  return (await sessionsOf(env, deps).exists(s.id, now)) ? s.exp : null;
+};
+
+const byteLength = (s: string) => new TextEncoder().encode(s).byteLength;
+
 const login = async (request: Request, env: AuthEnv, deps: AuthDeps): Promise<Response> => {
   if (!env.AUTH_HASH || !env.SESSION_SECRET || !env.TURNSTILE_SECRET) return authError('internal', 500);
+  const url = new URL(request.url);
+  // Тест secret (үргэлж давна) нийтийн https домэйн дээр → тохиргооны алдаа, нэвтрүүлэхгүй
+  if (url.protocol === 'https:' && !isLocalHost(url) && isTestTurnstileSecret(env.TURNSTILE_SECRET)) {
+    console.error('TURNSTILE_SECRET is a Cloudflare test key on a public host');
+    return authError('internal', 500);
+  }
+  if (!(request.headers.get('content-type') ?? '').toLowerCase().startsWith('application/json')) {
+    return authError('unsupported_media_type', 415);
+  }
+  if (Number(request.headers.get('content-length') ?? 0) > LOGIN_MAX_BYTES) return authError('too_large', 413);
+
   const now = (deps.now ?? nowS)();
   const ip = clientIp(request);
   const key = attemptKey(ip);
   const attempts = deps.attempts ?? d1AttemptStore(env.DB);
 
-  const wait = await lockedFor(attempts, key, now);
-  if (wait > 0) return authError('rate_limited', 429, { 'retry-after': String(wait) }, wait);
+  const locked = await lockedFor(attempts, key, now);
+  if (locked > 0) return authError('rate_limited', 429, { 'retry-after': String(locked) }, locked);
 
   let body: Partial<LoginRequest>;
   try {
-    body = (await request.json()) as Partial<LoginRequest>;
+    const text = await request.text();
+    if (byteLength(text) > LOGIN_MAX_BYTES) return authError('too_large', 413);
+    body = JSON.parse(text) as Partial<LoginRequest>;
   } catch {
     return authError('validation', 400);
   }
@@ -116,15 +149,19 @@ const login = async (request: Request, env: AuthEnv, deps: AuthDeps): Promise<Re
   }
 
   const turnstile = deps.turnstile ?? createTurnstileVerifier(env.TURNSTILE_SECRET);
-  if (!(await turnstile(turnstile_token, ip === 'unknown' ? null : ip))) return authError('turnstile_failed', 403);
-
-  if (!(await verifyCredentials(env.AUTH_HASH, username, password))) {
-    await attempts.recordFailure(key, now, now - AUTH_FAILURE_WINDOW_S);
-    return authError('invalid_credentials', 401);
+  if (!(await turnstile(turnstile_token, ip === 'unknown' ? null : ip, { hostname: url.hostname }))) {
+    return authError('turnstile_failed', 403);
   }
 
+  // PBKDF2-оос ӨМНӨ бүртгэж тоолно (зэрэг хүсэлтийн race-ээс сэргийлнэ); амжилттай бол доор цэвэрлэнэ
+  const wait = await recordAttempt(attempts, key, now);
+  if (wait > 0) return authError('rate_limited', 429, { 'retry-after': String(wait) }, wait);
+
+  if (!(await verifyCredentials(env.AUTH_HASH, username, password))) return authError('invalid_credentials', 401);
+
   await attempts.clear(key);
-  const { token, exp } = await createSessionToken(env.SESSION_SECRET, now);
+  const { token, id, exp } = await createSessionToken(env.SESSION_SECRET, now);
+  await sessionsOf(env, deps).create(id, exp, now);
   return json({ ok: true, expires_at: new Date(exp * 1000).toISOString() } satisfies LoginResponse, 200, {
     'set-cookie': sessionCookie(token, SESSION_TTL_S, isSecure(request)),
   });
@@ -140,10 +177,12 @@ export const handleAuthRoute = async (
   const m = request.method;
   if (pathname === '/api/auth/login' && m === 'POST') return login(request, env, deps);
   if (pathname === '/api/auth/logout' && m === 'POST') {
+    const s = await signedSession(request, env, (deps.now ?? nowS)());
+    if (s) await sessionsOf(env, deps).delete(s.id);
     return json({ ok: true } satisfies LogoutResponse, 200, { 'set-cookie': clearSessionCookie(isSecure(request)) });
   }
   if (pathname === '/api/auth/me' && m === 'GET') {
-    const exp = await sessionExpiry(request, env, (deps.now ?? nowS)());
+    const exp = await sessionExpiry(request, env, (deps.now ?? nowS)(), deps);
     const res: MeResponse = {
       authenticated: exp !== null,
       ...(exp !== null ? { expires_at: new Date(exp * 1000).toISOString() } : {}),
@@ -157,28 +196,58 @@ export const handleAuthRoute = async (
 
 /**
  * `/api/*` хамгаалалт. Зөвшөөрвөл null, эс бөгөөс 401/403 хариу.
- * - Бичдэг хүсэлтэд `Origin` өөр домэйн бол 403 (CSRF; cookie SameSite=Lax-тай давхар).
+ * - Бичдэг хүсэлт (login/logout орно; CSRF, cookie SameSite=Lax-тай давхар) → 403, хэрэв:
+ *   `Sec-Fetch-Site` байгаа ба `same-origin` биш; `Origin` өөр домэйн; эсвэл хоёулаа алга
+ *   (орчин үеийн хөтөч бичих fetch-д Origin үргэлж илгээнэ; Node скрипт `Origin: <BASE>` илгээнэ).
  * - `PUBLIC_API`-ээс бусад нь хүчинтэй session шаардана.
  */
 export const guardApi = async (request: Request, env: AuthEnv, deps: AuthDeps = {}): Promise<Response | null> => {
   const url = new URL(request.url);
   if (WRITE_METHODS.has(request.method)) {
     const origin = request.headers.get('origin');
-    if (origin && origin !== url.origin) return authError('forbidden_origin', 403);
+    const site = request.headers.get('sec-fetch-site');
+    if (site !== null && site !== 'same-origin') return authError('forbidden_origin', 403);
+    if (origin !== null && origin !== url.origin) return authError('forbidden_origin', 403);
+    if (origin === null && site === null) return authError('forbidden_origin', 403);
   }
   if (PUBLIC_API.has(url.pathname)) return null;
-  const exp = await sessionExpiry(request, env, (deps.now ?? nowS)());
+  const exp = await sessionExpiry(request, env, (deps.now ?? nowS)(), deps);
   return exp === null ? authError('unauthorized', 401) : null;
 };
 
 export const ROBOTS_TXT = 'User-agent: *\nDisallow: /\n';
 
-/** Бүх хариунд хайлтаас нуух + үндсэн хамгаалалтын толгой. */
-export const withSecurityHeaders = (res: Response): Response => {
+/** HTML хуудасны CSP. Turnstile: script + iframe challenges.cloudflare.com; 'unsafe-inline' = SW бүртгэлийн inline
+ *  script (+html.tsx) ба react-native-web-ийн inline style. */
+export const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  'frame-src https://challenges.cloudflare.com',
+  "worker-src 'self'",
+  "manifest-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+export const PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
+
+/** Бүх хариунд хайлтаас нуух + үндсэн хамгаалалтын толгой (HSTS — https үед; CSP — HTML хариунд). */
+export const withSecurityHeaders = (res: Response, request?: Request): Response => {
   const out = new Response(res.body, res);
   out.headers.set('x-robots-tag', 'noindex, nofollow');
   out.headers.set('x-content-type-options', 'nosniff');
   out.headers.set('referrer-policy', 'same-origin');
   out.headers.set('x-frame-options', 'DENY');
+  out.headers.set('permissions-policy', PERMISSIONS_POLICY);
+  if (request && new URL(request.url).protocol === 'https:') out.headers.set('strict-transport-security', 'max-age=31536000');
+  if ((out.headers.get('content-type') ?? '').toLowerCase().startsWith('text/html')) {
+    out.headers.set('content-security-policy', CONTENT_SECURITY_POLICY);
+  }
   return out;
 };

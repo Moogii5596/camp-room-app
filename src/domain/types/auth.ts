@@ -4,7 +4,9 @@
  * - Нэвтэрсэн бол 30 хоногийн HttpOnly, Secure, SameSite=Lax cookie (`camp_session`). Клиент cookie-г
  *   уншихгүй; `credentials: 'same-origin'` хангалттай (апп ба API нэг домэйн).
  * - `/api/auth/*`, `/api/health`-ээс бусад `/api/*` cookie шаардана, эс бөгөөс 401 `unauthorized`.
- * - Бичдэг хүсэлт (POST/PUT/PATCH/DELETE) `Origin` толгой өөр домэйн бол 403 `forbidden_origin`.
+ * - Бичдэг хүсэлт (POST/PUT/PATCH/DELETE): `Sec-Fetch-Site` ≠ same-origin, `Origin` өөр домэйн, эсвэл хоёулаа
+ *   алга бол 403 `forbidden_origin` (Node скрипт `Origin: <BASE>` илгээнэ). Body-той бол `content-type: application/json`.
+ * - Logout серверийн session мөрийг устгана (cookie дахин ашиглахад 401). Secure горимд cookie = `__Host-camp_session`.
  * - Буруу оролдлого: нэг IP-с 10 минутад 5 → 429 `rate_limited` + `Retry-After` (секунд).
  */
 
@@ -30,7 +32,7 @@ export interface MeResponse {
   turnstile_site_key: string | null;
 }
 
-/** `POST /api/auth/logout` — cookie-г устгана. */
+/** `POST /api/auth/logout` — session-г (D1) устгаж cookie-г цэвэрлэнэ. */
 export interface LogoutResponse {
   ok: true;
 }
@@ -43,6 +45,8 @@ export type AuthErrorCode =
   | 'forbidden_origin' // 403: өөр домэйноос бичих хүсэлт
   | 'rate_limited' // 429: олон буруу оролдлого
   | 'validation' // 400
+  | 'too_large' // 413: body хэт том
+  | 'unsupported_media_type' // 415: JSON биш body
   | 'internal'; // 500: secret тохируулаагүй г.м.
 
 export interface AuthErrorBody {

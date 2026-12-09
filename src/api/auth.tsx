@@ -6,6 +6,8 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 
 import type { LoginRequest } from '@/domain/types/auth';
 
+import { clearOfflineData } from '@/offline/offline-client';
+
 import { API_MOCK, api, onUnauthorized } from './client';
 import { ApiError } from './errors';
 
@@ -55,10 +57,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setStatus('signed_in');
   }, []);
 
+  /** Session-г серверт устгаж, төхөөрөмж дээрх офлайн өгөгдлийг (кэш, дараалал, зөрчил) цэвэрлэнэ. */
   const logout = useCallback(async () => {
     try {
       await api('POST /api/auth/logout');
     } finally {
+      await clearOfflineData().catch((e) => console.warn('Офлайн өгөгдөл цэвэрлэж чадсангүй', e));
       setStatus('signed_out');
     }
   }, []);

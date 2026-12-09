@@ -244,6 +244,19 @@ export class SyncEngine {
     this.clearRetry();
   }
 
+  /** Гарах үед: дараалал, зөрчил, meta-г (санах ой + хадгалалт) бүрэн цэвэрлэнэ. Илгээж буй flush-ийг хүлээнэ. */
+  async resetForLogout(): Promise<void> {
+    await this.init();
+    await this.inflight?.catch(() => undefined);
+    this.clearRetry();
+    this.queue = [];
+    this.issues = [];
+    this.ownWrites = [];
+    this.failures = 0;
+    await Promise.all([this.o.storage.clear('queue'), this.o.storage.clear('issues'), this.o.storage.clear('meta')]);
+    this.set({ lastSyncAt: null, error: null });
+  }
+
   // ── Дараалал ──
 
   /** Засварыг дараалалд нэмнэ (сүлжээтэй бол шууд илгээж эхэлнэ). Буцаах = op_id. Импорт → OfflineQueueError('online_only'). */

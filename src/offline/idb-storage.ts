@@ -33,6 +33,9 @@ export class IndexedDbStorage implements OfflineStorage {
           db.close();
           this.dbp = null;
         };
+        db.onclose = () => {
+          this.dbp = null;
+        };
         resolve(db);
       };
       open.onerror = () => {
@@ -44,16 +47,23 @@ export class IndexedDbStorage implements OfflineStorage {
   }
 
   private async run<T>(store: StoreName, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
-    const db = await this.db();
-    const tx = db.transaction(store, mode);
-    const result = req(fn(tx.objectStore(store)));
-    if (mode === 'readwrite') {
-      await new Promise<void>((resolve, reject) => {
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error);
-      });
+    let tx: IDBTransaction;
+    try {
+      tx = (await this.db()).transaction(store, mode);
+    } catch {
+      // Хөтөч сангаа хаасан (onclose / InvalidStateError) → нэг удаа дахин нээнэ
+      this.dbp = null;
+      tx = (await this.db()).transaction(store, mode);
     }
+    const result = req(fn(tx.objectStore(store)));
+    if (mode !== 'readwrite') return result;
+    // readwrite: commit (oncomplete) хүртэл хүлээнэ; хүсэлтийн алдаа tx-ийг abort хийнэ → нэг л rejection
+    result.catch(() => undefined);
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+    });
     return result;
   }
 

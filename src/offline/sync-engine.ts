@@ -7,7 +7,7 @@
 //    (энэ төхөөрөмж, ижил утга) бичигдсэн гэж үзнэ; энэ клиентийн өмнөх op-оос үүссэн зөрчлийг expected-ийг шинэчилж дахин илгээнэ.
 import type { ConflictBody, SyncOp, SyncOpResult } from '@/domain/types/api';
 
-import { applyPendingOps, assertQueueable, isEchoConflict, isSelfInflicted, rebaseOp } from './ops';
+import { applyPendingOps, assertQueueable, isEchoReplay, isSelfInflicted, rebaseOp, REBASE_ROUTES } from './ops';
 import { defaultIsOnline } from './read-cache';
 import type { OfflineStorage } from './storage';
 import { classifyError, type SyncTransport } from './transport';
@@ -102,6 +102,11 @@ export interface SyncEngineOptions {
 const META_OWN = 'own_writes';
 const META_LAST = 'last_sync_at';
 
+interface OwnWrite {
+  at: string;
+  seq: number;
+}
+
 const issueSort = (a: SyncIssue, b: SyncIssue) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
 
 export class SyncEngine {
@@ -109,7 +114,8 @@ export class SyncEngine {
     Pick<SyncEngineOptions, 'storage' | 'transport' | 'getDevice'>;
   private queue: QueuedOp[] = [];
   private issues: SyncIssue[] = [];
-  private ownWrites: string[] = [];
+  /** Өөрийн амжилттай бичилтийн updated_at + тэр op-ийн seq (зөвхөн өмнөх op-оос үүссэн зөрчлийг дахин илгээнэ) */
+  private ownWrites: OwnWrite[] = [];
   private seq = 0;
   private state: SyncState = {
     ready: false,
@@ -181,15 +187,18 @@ export class SyncEngine {
       const [queue, issues, own, last] = await Promise.all([
         this.o.storage.getAll<QueuedOp>('queue'),
         this.o.storage.getAll<SyncIssue>('issues'),
-        this.o.storage.get<string[]>('meta', META_OWN),
+        this.o.storage.get<Array<OwnWrite | string>>('meta', META_OWN),
         this.o.storage.get<string>('meta', META_LAST),
       ]);
       // init-ээс өмнө enqueue хийсэн бол давхардуулахгүй
       const known = new Set(this.queue.map((q) => q.op.op_id));
       this.queue = [...queue.filter((q) => !known.has(q.op.op_id)), ...this.queue].sort((a, b) => a.seq - b.seq);
-      this.seq = Math.max(this.seq, ...this.queue.map((q) => q.seq), 0);
       this.issues = issues.sort(issueSort);
-      this.ownWrites = own ?? [];
+      // хуучин хэлбэр (string) → seq мэдэгдэхгүй = автомат дахин илгээлтэд ашиглахгүй
+      this.ownWrites = (own ?? []).map((w) => (typeof w === 'string' ? { at: w, seq: Number.MAX_SAFE_INTEGER } : w));
+      // seq сесс хооронд өсөх ёстой (ownWrites-ийн seq-тэй харьцуулна)
+      const knownSeqs = this.ownWrites.map((w) => w.seq).filter((n) => n < Number.MAX_SAFE_INTEGER);
+      this.seq = Math.max(this.seq, 0, ...this.queue.map((q) => q.seq), ...knownSeqs);
       this.set({ ready: true, lastSyncAt: last ?? null, online: this.o.isOnline() });
     })();
     return this.initp;
@@ -262,9 +271,9 @@ export class SyncEngine {
     await this.o.storage.put('issues', issue.id, issue);
   }
 
-  private async rememberOwnWrite(updated_at: string | undefined) {
-    if (!updated_at || this.ownWrites.includes(updated_at)) return;
-    this.ownWrites = [...this.ownWrites, updated_at].slice(-this.o.ownWritesMax);
+  private async rememberOwnWrite(updated_at: string | undefined, seq: number) {
+    if (!updated_at || this.ownWrites.some((w) => w.at === updated_at)) return;
+    this.ownWrites = [...this.ownWrites, { at: updated_at, seq }].slice(-this.o.ownWritesMax);
     await this.o.storage.put('meta', META_OWN, this.ownWrites);
   }
 
@@ -338,19 +347,27 @@ export class SyncEngine {
             continue;
           }
           if (res.status === 'ok') {
-            await this.rememberOwnWrite(res.result?.updated_at);
+            await this.rememberOwnWrite(res.result?.updated_at, q.seq);
             await this.removeQueued(q.op.op_id);
             r.applied++;
             progressed = true;
           } else if (res.status === 'conflict') {
             progressed = true;
             const partial = res.result as { updated_at?: string } | undefined;
-            if (partial?.updated_at) await this.rememberOwnWrite(partial.updated_at);
-            if (isEchoConflict(res.conflict, q.device) || isEchoConflict(res.conflict, device)) {
+            if (partial?.updated_at) await this.rememberOwnWrite(partial.updated_at, q.seq);
+            // Зөвхөн ЭНЭ op-оос өмнөх (seq бага) өөрийн бичилт: дараагийн op аль хэдийн бичигдсэн бол (энэ op 5xx/дахин
+            // илгээгдсэн) хуучин утгаар дарахгүй — UI-д зөрчил болгоно.
+            const earlierOwn = new Set(this.ownWrites.filter((w) => w.seq < q.seq).map((w) => w.at));
+            if (isEchoReplay(q.op, res.conflict, q.device) || isEchoReplay(q.op, res.conflict, device)) {
               // хариу гээгдсэн өмнөх илгээлт аль хэдийн бичигдсэн
               await this.removeQueued(q.op.op_id);
               r.applied++;
-            } else if (res.conflict && isSelfInflicted(res.conflict, new Set(this.ownWrites)) && (q.rebases ?? 0) < 3) {
+            } else if (
+              res.conflict &&
+              REBASE_ROUTES.includes(q.op.route) &&
+              isSelfInflicted(res.conflict, earlierOwn) &&
+              (q.rebases ?? 0) < 3
+            ) {
               // энэ клиентийн өмнөх op-оос үүссэн → expected-ийг шинэчилж дахин
               const next: QueuedOp = { ...q, op: rebaseOp(q.op, res.conflict), rebases: (q.rebases ?? 0) + 1 };
               this.queue = this.queue.map((x) => (x.op.op_id === q.op.op_id ? next : x));

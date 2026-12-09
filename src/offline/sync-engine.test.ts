@@ -17,6 +17,8 @@ class FakeServer {
   limit = 10;
   /** 'network' = хүсэлт хүрэхгүй; 'drop' = бичээд хариу гээгдэнэ; 401 */
   mode: 'ok' | 'network' | 'drop' | '401' | '500' = 'ok';
+  /** Эдгээр op_id нэг удаа per-op 'internal' алдаа буцаана (бичихгүй) */
+  failOnce = new Set<string>();
 
   tick() {
     return new Date(Date.UTC(2026, 11, 9, 0, 0, ++this.clock)).toISOString();
@@ -29,6 +31,7 @@ class FakeServer {
     this.requests.push(JSON.parse(JSON.stringify(req)));
     const results: SyncOpResult[] = req.ops.map((op, i) => {
       if (i >= this.limit) return { op_id: op.op_id, status: 'error', error: { code: 'rate_limited', message: 'later', details: { retry: true } } };
+      if (this.failOnce.delete(op.op_id)) return { op_id: op.op_id, status: 'error', error: { code: 'internal', message: 'D1' } };
       if (op.route !== 'PUT /api/employees/:id/stays') return { op_id: op.op_id, status: 'error', error: { code: 'validation', message: 'bad' } };
       return this.setStays(op.op_id, op.params.id, op.body);
     });
@@ -193,6 +196,38 @@ describe('SyncEngine', () => {
     const r = await e.flush();
     expect(r).toMatchObject({ applied: 2, conflicts: 0, remaining: 0 });
     expect(server.rows.get('3:2026-12-10')?.code).toBe('R2');
+  });
+
+  it('өмнөх op 5xx-ээр унаж, дараагийн op бичигдсэн бол хуучин утгаар дарахгүй — зөрчил болгоно', async () => {
+    const e = make();
+    server.rows.set('3:2026-12-10', { code: 'A', updated_at: '2026-12-01T00:00:00.000Z', device: 'x' });
+    online = false;
+    const first = await e.enqueue(stayOp(3, '2026-12-10', 'R1', '2026-12-01T00:00:00.000Z'));
+    await e.enqueue(stayOp(3, '2026-12-10', 'R2', '2026-12-01T00:00:00.000Z'));
+    server.failOnce.add(first);
+    online = true;
+    await e.flush();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(server.rows.get('3:2026-12-10')?.code).toBe('R2');
+    expect(e.getSyncState().conflicts.map((c) => c.id)).toEqual([first]);
+  });
+
+  it('ижил нэртэй өөр төхөөрөмж нэг өдрийг ижил утгаар зассан — бусад өдрийг чимээгүй хаяхгүй', async () => {
+    const e = make();
+    const t0 = '2026-12-01T00:00:00.000Z';
+    server.rows.set('4:2026-12-10', { code: 'A', updated_at: t0, device: 'x' });
+    server.rows.set('4:2026-12-11', { code: 'A', updated_at: t0, device: 'x' });
+    online = false;
+    await e.enqueue({
+      route: 'PUT /api/employees/:id/stays',
+      params: { id: 4 },
+      body: { expected_updated_at: t0, days: [{ date: '2026-12-10', code: 'R1' }, { date: '2026-12-11', code: 'R2' }] },
+    });
+    server.rows.set('4:2026-12-10', { code: 'R1', updated_at: '2026-12-05T00:00:00.000Z', device: 'Утас-1' });
+    online = true;
+    const r = await e.flush();
+    expect(r).toMatchObject({ applied: 0, conflicts: 1 });
+    expect(server.rows.get('4:2026-12-11')?.code).toBe('A');
   });
 
   it('401 → зогсоно, дараалал хэвээр, resumeAfterLogin → илгээнэ', async () => {

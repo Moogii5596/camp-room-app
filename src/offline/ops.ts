@@ -56,6 +56,25 @@ export function isEchoConflict(conflict: ConflictBody | undefined, device: strin
   );
 }
 
+/**
+ * `isEchoConflict` + замаас хамаарсан хамгаалалт (A09-шалгалт): төхөөрөмжийн нэр давхцаж болно (анхдагч «Android утас»),
+ * тиймээс зөвхөн бүх засвар нь зөрчлийн жагсаалтад утгаараа таарсан үед л «бичигдсэн» гэж үзнэ.
+ *  - PUT stays: op-ийн өдөр бүр (код null биш) зөрчилд байх ёстой — зарим өдөр нь л зөрчилтэй бол бусад нь бичигдээгүй.
+ *  - PATCH ажилтан: дахин илгээхэд сервер өөрчлөлтгүй → ok буцаадаг; 409 бол жинхэнэ зөрчил гэж үзнэ.
+ *  - room-move/ирэлт/явалт: зөрчилд зөвхөн нэг утга (эхний өдрийн өрөө / код) байдаг → баталгаагүй, UI-д харуулна.
+ */
+export function isEchoReplay(op: SyncOp, conflict: ConflictBody | undefined, device: string): boolean {
+  if (op.route !== 'PUT /api/employees/:id/stays' || !isEchoConflict(conflict, device)) return false;
+  const dates = new Set((conflict?.conflicts ?? []).map((c) => c.date));
+  return op.body.days.every((d) => d.code !== null && d.room_no === undefined && dates.has(d.date));
+}
+
+/**
+ * Автоматаар (expected шинэчилж) дахин илгээж болох зам: зөрчлийн server_updated_at нь тухайн мөрийнх (өдөр/ажилтан).
+ * room-move, ирэлт/явалтын server_updated_at = олон өдрийн хамгийн шинэ → өөр төхөөрөмжийн өмнөх засварыг нууж болно.
+ */
+export const REBASE_ROUTES: readonly SyncRoute[] = ['PUT /api/employees/:id/stays', 'PATCH /api/employees/:id'];
+
 /** Бүх зөрчил энэ клиентийн өмнө амжилттай илгээсэн op-оос (updated_at-аар) үүссэн эсэх. */
 export function isSelfInflicted(conflict: ConflictBody | undefined, ownWrites: ReadonlySet<string>): boolean {
   const list = conflict?.conflicts ?? [];

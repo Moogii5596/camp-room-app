@@ -4,7 +4,7 @@
  * → ээлж солилцооны дараах асуулт: сунгалт (overtime-decisions), жолооч (drivers).
  */
 import { router } from 'expo-router';
-import { useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { api, errorMessage, useDevice } from '@/api';
@@ -48,8 +48,14 @@ export default function ImportScreen() {
   /** Ээлж солилцоо: employee_id → true = ээлжийн кодыг солих (анхдагч хэвээр) */
   const [shiftApply, setShiftApply] = useState<Record<number, boolean>>({});
   const [done, setDone] = useState<ImportCommitResponse | null>(null);
+  /** Шийдвэрийн хувилбар: dry-run явж байхад шийдвэр өөрчлөгдвөл хариу ирэхэд dirty-г арилгахгүй */
+  const decisionsRev = useRef(0);
+  /** Зөвхөн хамгийн сүүлийн dry-run-ийн хариуг хэрэглэнэ */
+  const dryRunSeq = useRef(0);
 
   const reset = () => {
+    dryRunSeq.current++;
+    decisionsRev.current++;
     setFile(null);
     setFileError(null);
     setBase(null);
@@ -63,6 +69,8 @@ export default function ImportScreen() {
   };
 
   const dryRun = async (f: ParsedFile, d: Decisions, first: boolean) => {
+    const seq = ++dryRunSeq.current;
+    const rev = decisionsRev.current;
     setChecking(true);
     setDryError(null);
     try {
@@ -70,13 +78,15 @@ export default function ImportScreen() {
       // Worker dry-run шийдвэрийг ч хүлээн авна (commit-той ижил зам) — гэрээнд resolutions талбар алга
       const body: ImportDryRunRequest & { resolutions?: ImportResolution[] } = { ...dryRunBody(f), ...(resolutions.length ? { resolutions } : {}) };
       const res = await api('POST /api/import/dry-run', { body });
+      if (seq !== dryRunSeq.current) return;
       if (first) setBase(res);
       setCurrent(res);
-      setDirty(false);
+      // Хүлээж байх хооронд шийдвэр өөрчлөгдсөн бол харагдац хуучин хэвээр → дахин шалгуулна
+      setDirty(rev !== decisionsRev.current);
     } catch (e) {
-      setDryError(errorMessage(e));
+      if (seq === dryRunSeq.current) setDryError(errorMessage(e));
     } finally {
-      setChecking(false);
+      if (seq === dryRunSeq.current) setChecking(false);
     }
   };
 
@@ -110,6 +120,7 @@ export default function ImportScreen() {
   };
 
   const changeDecision = (src_row: number, d: RowDecision | undefined) => {
+    decisionsRev.current++;
     setDecisions((x) => {
       const next = { ...x };
       if (d) next[src_row] = d;
@@ -118,6 +129,21 @@ export default function ImportScreen() {
     });
     setDirty(true);
   };
+
+  // Анхны dry-run-ийн зөрчил + засвараас шинээр үүссэн зөрчил (base-д байхгүй мөрийг ч шийдэх боломжтой)
+  const shown = useMemo<ImportDryRunResponse | null>(() => {
+    if (!base || !current || base === current) return base;
+    const key = (c: ImportDryRunResponse['conflicts'][number]) => `${c.src_row}|${c.kind}|${c.date ?? ''}`;
+    const seen = new Set(base.conflicts.map(key));
+    const extra = current.conflicts.filter((c) => !seen.has(key(c)));
+    if (!extra.length) return base;
+    const rows = new Set(base.diff.map((r) => r.src_row));
+    return {
+      ...base,
+      conflicts: [...base.conflicts, ...extra].sort((a, b) => a.src_row - b.src_row),
+      diff: [...base.diff, ...current.diff.filter((r) => !rows.has(r.src_row))],
+    };
+  }, [base, current]);
 
   const blockingNow = current ? new Set(current.conflicts.filter(isBlockingConflict).map((c) => c.src_row)).size : 0;
   const canCommit = !!file && !!current && !dirty && !checking && blockingNow === 0 && online;
@@ -224,7 +250,7 @@ export default function ImportScreen() {
             ) : null}
           </Card>
 
-          <ConflictList file={file} res={base} decisions={decisions} onChange={changeDecision} />
+          <ConflictList file={file} res={shown ?? base} decisions={decisions} onChange={changeDecision} />
 
           {file.kind === 'shiftchange' ? (
             <ShiftCodeChoices
@@ -238,7 +264,7 @@ export default function ImportScreen() {
             {dirty ? (
               <>
                 <ThemedText type="small" themeColor="warning">
-                  Шийдвэр өөрчлөгдсөн ({unresolvedRows(base.conflicts, decisions)} мөр шийдээгүй) — хадгалахаас өмнө дахин шалгана.
+                  Шийдвэр өөрчлөгдсөн ({unresolvedRows((shown ?? base).conflicts, decisions)} мөр шийдээгүй) — хадгалахаас өмнө дахин шалгана.
                 </ThemedText>
                 <Button title="Шийдвэрээр дахин шалгах" onPress={() => dryRun(file, decisions, false)} loading={checking} disabled={!online} />
               </>

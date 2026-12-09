@@ -197,7 +197,8 @@ export class StayPlanner {
       const e = this.work.get(d);
       if (!e) break;
       if (e.code === 'R') {
-        if (!this.remove(d, AUTO, input.force)) break;
+        // Гараар бичсэн R-ийг алгасна (skipped-д), дараалсан хэсгийн цаашхи автомат R-ийг үргэлжлүүлэн хасна
+        this.remove(d, AUTO, input.force);
         continue;
       }
       if (isDepartureCode(e.code) && (e.source === AUTO || e.planned === 1)) this.remove(d, AUTO, input.force);

@@ -221,6 +221,8 @@ const handlers: { [R in ApiRoute]: Handler } = {
       .filter((r) => !r.under_repair && r.occupied < r.room_size)
       .filter((r) => (isNew ? r.is_new_hire_room : !r.is_new_hire_room && (r.allowed_shifts.length === 0 || (shift ? r.allowed_shifts.includes(shift) : false))))
       .filter((r) => r.occupant_kind === 'үндсэн' || r.allowed_shifts.includes(shift ?? ''))
+      // Хос ээлж (A↔D, B↔C): өөр хосын ээлжийн хүнтэй өрөөг санал болгохгүй
+      .filter((r) => !shift || !PAIR[shift] || r.occupants.every((o) => !o.shift_code || !PAIR[o.shift_code] || o.shift_code === shift || o.shift_code === PAIR[shift]))
       .map((r) => ({ room_no: r.room_no, free_beds: r.room_size - r.occupied, block_no: r.block_no }))
       .sort((a, b) => b.free_beds - a.free_beds)
       .slice(0, 12);

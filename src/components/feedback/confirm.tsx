@@ -48,7 +48,9 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   return (
     <ConfirmContext.Provider value={confirm}>
       {children}
-      <Modal visible={!!opts} transparent animationType="fade" onRequestClose={() => close(false)}>
+      {/* Нээх үед л mount: вэбд сүүлд mount болсон Modal дээр гардаг → Sheet-ийн дээр харагдана */}
+      {opts ? (
+      <Modal visible transparent animationType="fade" onRequestClose={() => close(false)}>
         <View style={styles.overlay}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => cancellable && close(false)} accessibilityLabel="Болих" />
           <View style={[styles.box, { backgroundColor: t.background }]} accessibilityRole="alert">
@@ -73,6 +75,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
           </View>
         </View>
       </Modal>
+      ) : null}
     </ConfirmContext.Provider>
   );
 }

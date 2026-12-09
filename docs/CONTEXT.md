@@ -2,7 +2,7 @@
 title: "CONTEXT — юу хаана байна"
 type: Guide
 status: Active
-last_updated: 2026-11-18
+last_updated: 2026-12-09
 tags: [context, moc]
 ---
 
@@ -23,6 +23,7 @@ tags: [context, moc]
 | Тайлан Excel | §6.1 | `src/domain/report/` |
 | PWA / офлайн, 2 хэрэглэгчийн зөрчил | §6 #14, §6.1 (сүүлийн догол), §8 | `src/offline/`, `public/sw.js` |
 | Deploy | §4, §7 үе 9 | `worker/wrangler.toml` |
+| Бодит датаар тулгах тест (A09) | §2.2, §2.3, §3 | `tests/` (`fixtures/november.ts` — ирц + Excel-ийн доод мөр, `fixtures/seed.ts` — 0002_seed.sql, `fixtures/pipelines.ts` — A02-3/A03-2 залгах) |
 | Тест өгөгдөл | §2.3 (хүлээгдэх тоо) | `docs/Өрөө бүртгэл.xlsx`, `docs/ShiftChange.xlsx`, `src/assets/rooms_master.xlsx` |
 
 > Хавтас үүсгэх үед энэ хүснэгтийн «Код» баганыг бодит замаар шинэчилнэ.

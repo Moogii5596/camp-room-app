@@ -35,7 +35,7 @@ A04-1: `src/domain/types/api.ts` — бүх endpoint, DTO, 409 `ConflictBody`, `
 | A02-1 | Migration + seed (stay_codes, shift_codes, shift_schedule, driver_types, rooms) + DB төрөл | `worker/migrations`, `src/domain/types` | 0 | — | ✔ web-д нэгтгэсэн (84d1301). A00: verify ногоон, local migration OK (147 өрөө) |
 | A04-1 | API гэрээ: замууд, request/response DTO | `src/domain/types/api.ts` | 0 | A02-1-тэй зэрэг | ✔ web-д нэгтгэсэн (a469b26). A00: verify ногоон. 37 зам; auth зам A01-2-т |
 | A01-2 | Түр нэвтрэлт, Turnstile, оролдлогын хязгаар, noindex | `worker/auth` | 1 | A01-1 | — |
-| A02-2 | Ирцийн файл уншигч, ID хэвшүүлэх, дутуу төлөв (+тест бодит файлаар) | `src/domain/import` | 1 | A02-1 | — |
+| A02-2 | Ирцийн файл уншигч, ID хэвшүүлэх, дутуу төлөв (+тест бодит файлаар) | `src/domain/import` | 1 | A02-1 | ▶ a02-2 салбарт дууссан, A09 шалгалт хүлээж байна: `parseAttendanceFile` (619 мөр, өдрийн нийт = Excel-ийн доод мөр), `matchEmployee`, `missingStates`; verify ногоон |
 | A03-1 | Хуваарь, автомат бөглөлт, явалтаар хасах (+тест) | `src/domain/schedule` | 1 | A02-1 | — |
 | A03-2 | Хоол / ор хоног, дүүргэлт (хос ээлж), өрөө санал болгох, overtime, жолооч | `src/domain/rules` | 1 | A02-1 | — |
 | A05-1 | UI бүрхүүл: навигаци, API клиент (mock), confirm/toast | `src/app/_layout`, `src/api`, `src/components` | 1 | A04-1 | — |

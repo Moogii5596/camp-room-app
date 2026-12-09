@@ -488,6 +488,7 @@ async function commitAttendance(db: D1Database, req: ParsedRequest, res: ImportR
     added: summary.added,
     changed: summary.changed,
     skipped: summary.skipped,
+    shift_codes_changed: plan.employee_patches.filter((p) => p.fields.some((f) => f.field === 'shift_code')).length,
     pending_overtime_decisions: [],
     ask_drivers: false,
   };
@@ -609,6 +610,7 @@ async function commitShiftChange(db: D1Database, req: ParsedRequest, res: Import
     added: summary.added,
     changed: summary.changed,
     skipped,
+    shift_codes_changed: plan.employee_patches.filter((p) => 'shift_code' in p.patch).length, // TODO(A04-4c): shift_code_choices
     pending_overtime_decisions: plan.pending_overtime_decisions,
     ask_drivers: plan.ask_drivers,
   };
@@ -624,6 +626,7 @@ const dryRunOf = (
   diff: r.diff,
   conflicts: r.conflicts,
   warnings: r.warnings,
+  shift_code_changes: [], // TODO(A04-4c): ээлж солилцооны shift_code зөрүү
 });
 
 const importDto = (r: ImportRow & { undone: number }): ImportDto => ({

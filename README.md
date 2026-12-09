@@ -155,10 +155,11 @@ npx wrangler d1 time-travel info camp-room-app -c worker/wrangler.toml
 → одоогийн bookmark-ийг харуулна (зөвхөн уншина).
 - ⚠ **Restore** (`npx wrangler d1 time-travel restore camp-room-app --timestamp=<RFC3339>`) нь бүх DB-г тэр мөч рүү буцаана — тэр хойших засвар алга болно. Зөвхөн хэрэглэгч шийдэж, эхлээд export хийж байж. Restore гаралтын «previous bookmark»-ийг тэмдэглэ (буцаах боломж).
 
-⚠ **Сар бүрийн export** (`--remote`, гэхдээ remote DB-д зөвхөн уншина — өөрчлөхгүй; 7 хоногоос урт хадгалалт; хурдан засвартай үед 7 хоног тутам):
+⚠ **D1 export — САР БҮР** (хэрэглэгч 2026-12-09 шийдсэн; сарын эхний ажлын өдөр, өмнөх сарын тайлан гаргасны дараа). Хадгалах газар: **`E:\MoogiiDev\camp-backups`**. `--remote` боловч remote DB-д зөвхөн уншина — өөрчлөхгүй; Time Travel-ийн 7 хоногоос урт хадгалалт:
 ```powershell
 npx wrangler d1 export camp-room-app --remote -c worker/wrangler.toml --output E:\MoogiiDev\camp-backups\backup-2026-12.sql
 ```
+- Файлын нэр `backup-YYYY-MM.sql` (жнь 2027 оны 1-р сард `backup-2027-01.sql`).
 - `camp-backups` хавтсыг **repo-гийн гадна** (git-д ✖ — ажилчдын өгөгдөл), + OneDrive/USB зэрэг 2 дахь газар. Сүүлийн 12 сарыг хадгал.
 - Export хийх үед DB түр хариу өгөхгүй байж болно — ажлын бус цагаар.
 

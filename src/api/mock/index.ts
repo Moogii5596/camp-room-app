@@ -3,6 +3,7 @@
  * UI шалгалтын хувилбар: URL-д `?mock=empty|error|slow` (sessionStorage-д хадгална, `?mock=` арилгана).
  * Бодит дүрэм L1-д (worker/api, src/domain/rules) — энд UI-д хангалттай ойролцоо.
  */
+import { nightOccupancy, occupancyLevel } from '@/domain/rules/occupancy';
 import { addDays, eachDay, monthRange, nextDeparture, ubToday } from '@/domain/schedule';
 import type {
   ApiRoute,
@@ -54,7 +55,6 @@ const sleep = (ms: number, signal?: AbortSignal) =>
   });
 
 // ───────── Туслах ─────────
-const ONSITE = new Set(['R', 'R1', 'R2', 'R3']);
 const meal = (code: string) => STAY_CODES.find((c) => c.code === code);
 const stripZeros = (s: string) => s.replace(/\D/g, '').replace(/^0+/, '');
 const label = (e: EmployeeDto) => [e.emp_code, e.surname, e.name].filter(Boolean).join(' ');
@@ -145,23 +145,11 @@ function occupancy(db: MockDb, date: IsoDate, shift?: string): RoomOccupancyDto[
     .filter((r) => r.active)
     .map((r) => {
       const occ = byRoom.get(r.room_no) ?? [];
-      // Тухайн шөнө байгаа нэг ээлжээр (хос ээлжийн солих шөнө нийлүүлэхгүй); хуваарьгүй нь нэмэгдэнэ
-      const counts: Record<string, number> = {};
-      let other = 0;
-      for (const o of occ) {
-        if (!ONSITE.has(o.code)) continue;
-        const sh = o.e.shift_code ?? '';
-        if (PAIR[sh]) counts[sh] = (counts[sh] ?? 0) + 1;
-        else other++;
-      }
-      const occupied = Math.max(0, ...Object.values(counts)) + other;
-      const level: RoomOccupancyDto['level'] = r.under_repair
-        ? 'засвартай'
-        : occupied > r.room_size
-          ? 'хэтэрсэн'
-          : occupied === r.room_size
-            ? 'дүүрсэн'
-            : 'сул';
+      // PRD §6.2 — домэйн дүрэм (worker-тэй адил): маргааш D1-ээр явагч шөнө бүр, бүх өрөөнд тоологдохгүй
+      const occupied = nightOccupancy(
+        occ.map(({ e, code }) => ({ employee_id: e.id, shift_code: e.shift_code, code, next_code: stayOn(db, e.id, addDays(date, 1))?.code ?? null })),
+      );
+      const level: RoomOccupancyDto['level'] = occupancyLevel(r, occupied);
       return {
         ...r,
         occupied,

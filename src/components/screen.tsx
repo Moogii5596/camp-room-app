@@ -13,6 +13,7 @@ export function Screen({
   children,
   scroll = false,
   contentStyle,
+  maxWidth = MaxContentWidth,
 }: {
   title: string;
   subtitle?: string;
@@ -21,13 +22,15 @@ export function Screen({
   /** true = бүх агуулга ScrollView-д (FlatList-гүй дэлгэцэд) */
   scroll?: boolean;
   contentStyle?: StyleProp<ViewStyle>;
+  /** Агуулгын дээд өргөн (самбар өргөн дэлгэцэнд илүү) */
+  maxWidth?: number;
 }) {
   const t = useTheme();
-  const body = <View style={[styles.content, contentStyle]}>{children}</View>;
+  const body = <View style={[styles.content, { maxWidth }, contentStyle]}>{children}</View>;
   return (
     <SafeAreaView edges={['top']} style={[styles.root, { backgroundColor: t.backgroundElement }]}>
       <View style={[styles.header, { backgroundColor: t.background, borderColor: t.border }]}>
-        <View style={styles.headerInner}>
+        <View style={[styles.headerInner, { maxWidth }]}>
           <View style={{ flex: 1 }}>
             <ThemedText type="smallBold" style={styles.title} numberOfLines={1}>
               {title}

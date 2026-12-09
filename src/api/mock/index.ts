@@ -479,7 +479,10 @@ const handlers: { [R in ApiRoute]: Handler } = {
     const ids: number[] = [];
     for (const d of b.decisions) {
       const e = emp(db, d.employee_id);
-      const today = ubToday();
+      db.decided.add(e.id);
+      // Гэрээнд огноо алга (leave) → сүүлийн сунгасан R-ийн дараагийн өдөр явна; үгүй бол өнөөдөр
+      const lastExt = [...(db.stays.get(e.id)?.values() ?? [])].filter((s) => s.source === 'ээлж солилцоо' && s.code === 'R').map((s) => s.date).sort().pop();
+      const today = lastExt && lastExt >= ubToday() ? addDays(lastExt, -1) : ubToday();
       if (d.decision === 'leave') {
         setStay(db, b.device, e.id, addDays(today, 1), 'D1', undefined, 'гараар', ids);
         for (const s of [...(db.stays.get(e.id)?.values() ?? [])]) if (s.date > addDays(today, 1) && s.source !== 'гараар') setStay(db, b.device, e.id, s.date, null, undefined, 'автомат', ids);
@@ -519,7 +522,12 @@ const handlers: { [R in ApiRoute]: Handler } = {
     const arriving_today = all.filter((e) => /^R[123]$/.test(stayOn(db, e.id, date)?.code ?? '')).map((e) => withRoom(db, e, date));
     const leaving_tomorrow = all.filter((e) => /^D[123]$/.test(stayOn(db, e.id, tomorrow)?.code ?? '')).map((e) => withRoom(db, e, date));
     const extended = all
-      .filter((e) => [...(db.stays.get(e.id)?.values() ?? [])].some((s) => s.date <= date && s.date >= addDays(date, -7) && s.source === 'ээлж солилцоо'))
+      .filter((e) => {
+        const st = [...(db.stays.get(e.id)?.values() ?? [])];
+        const ext = st.some((s) => s.date <= date && s.date >= addDays(date, -7) && s.source === 'ээлж солилцоо');
+        const decided = st.some((s) => s.date >= date && s.source === 'гараар' && /^D[123]$/.test(s.code));
+        return ext && !decided && !db.decided.has(e.id);
+      })
       .map((e) => withRoom(db, e, date));
     const drivers = DRIVER_TYPES.map((t) => ({
       driver_type: t,

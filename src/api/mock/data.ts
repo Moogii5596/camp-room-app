@@ -84,6 +84,8 @@ export interface MockDb {
   undo: Map<number, () => void>;
   imports: ImportDto[];
   nextEmpId: number;
+  /** overtime шийдвэр гарсан ажилтан (mock) */
+  decided: Set<number>;
   nextLogId: number;
 }
 
@@ -114,6 +116,7 @@ function build(): MockDb {
     undo: new Map(),
     imports: [],
     nextEmpId: 1,
+    decided: new Set(),
     nextLogId: 1,
   };
   for (const r of ROOM_SEED) db.rooms.set(r[0], roomDto(r));

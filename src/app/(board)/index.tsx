@@ -1,42 +1,77 @@
 /**
- * Өрөөний самбар (PRD §6 #2): сонгосон өдөр + ээлж + блокоор дүүргэлт, өдрийн хоол/ор хоног.
- * A05-1: хуучин index.tsx-ийн «dashboard»-ыг API-д шилжүүлсэн. Дэлгэрэнгүй (өнгөт зураг, ээлж солих өдөр) → A05-2.
+ * Өрөөний самбар (PRD §6 #2, §6.2): сонгосон өдөр + ээлж + блокоор дүүргэлтийн өнгөт зураг,
+ * төлөв бүрийн тоо, өдрийн хоол/ор хоног. Нягт горим, өргөн дэлгэцэнд олон багана.
+ * Өрөө дарвал → дэлгэрэнгүй + «Өрөөний тохиргоо» (A05-2). Толгойд «Ээлж солих өдөр» (/shift-day).
  */
+import { router } from 'expo-router';
 import { useMemo, useState } from 'react';
-import { FlatList, ScrollView, StyleSheet, View } from 'react-native';
+import { FlatList, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 
 import { useApi, useSettings } from '@/api';
+import { countLevels, legendKey, LevelLegend, type LegendKey } from '@/components/board/level-legend';
+import { RoomSheet } from '@/components/board/room-sheet';
+import { RoomTile } from '@/components/board/room-tile';
+import { TotalsBar } from '@/components/board/totals-bar';
 import { DateBar } from '@/components/date-bar';
 import { AsyncView } from '@/components/feedback';
 import { ubToday } from '@/components/format';
-import { levelStyle } from '@/components/occupancy';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
-import { Card } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
 import { Chip } from '@/components/ui/chip';
-import { Sheet } from '@/components/ui/sheet';
-import { Spacing } from '@/constants/theme';
+import { MaxContentWidth, Spacing } from '@/constants/theme';
 import type { RoomOccupancyDto } from '@/domain/types/api';
 
+/** Өргөн дэлгэцэнд (компьютер) агуулгын дээд өргөн */
+const WIDE_BREAKPOINT = 1000;
+const WIDE_MAX = 1280;
+const GAP = Spacing.two;
+
+const byRoomNo = (a: RoomOccupancyDto, b: RoomOccupancyDto) => a.room_no.localeCompare(b.room_no, undefined, { numeric: true });
+
 export default function BoardScreen() {
+  const { width } = useWindowDimensions();
   const [date, setDate] = useState(ubToday());
   const [shift, setShift] = useState<string>('');
   const [block, setBlock] = useState<string>('');
-  const [open, setOpen] = useState<RoomOccupancyDto | null>(null);
+  const [level, setLevel] = useState<LegendKey | ''>('');
+  const [dense, setDense] = useState(false);
+  const [openNo, setOpenNo] = useState<string | null>(null);
   const { settings } = useSettings();
-  const rooms = useApi('GET /api/rooms', { query: { date, shift_code: shift || undefined } });
+  const rooms = useApi('GET /api/rooms', {
+    query: { date, shift_code: shift || undefined },
+  });
 
-  const blocks = useMemo(() => [...new Set((rooms.data?.rooms ?? []).map((r) => r.block_no))].sort((a, b) => Number(a) - Number(b)), [rooms.data]);
-  const shifts = (settings?.shift_codes ?? []).filter((s) => s.active).map((s) => s.code);
-  const list = useMemo(() => (rooms.data?.rooms ?? []).filter((r) => !block || r.block_no === block), [rooms.data, block]);
+  const wide = width >= WIDE_BREAKPOINT;
+  const contentWidth = Math.min(width, wide ? WIDE_MAX : MaxContentWidth) - Spacing.three * 2;
+  const tileMin = dense ? 60 : wide ? 170 : 150;
+  const cols = Math.max(2, Math.floor((contentWidth + GAP) / (tileMin + GAP)));
+
+  const all = rooms.data?.rooms;
+  const blocks = useMemo(() => [...new Set((all ?? []).map((r) => r.block_no))].sort((a, b) => Number(a) - Number(b)), [all]);
+  const shifts = (settings?.shift_codes ?? []).filter((s) => s.active && s.has_schedule).map((s) => s.code);
+  const inBlock = useMemo(() => (all ?? []).filter((r) => !block || r.block_no === block).sort(byRoomNo), [all, block]);
+  const counts = useMemo(() => countLevels(inBlock), [inBlock]);
+  const list = useMemo(() => (level ? inBlock.filter((r) => legendKey(r) === level) : inBlock), [inBlock, level]);
+  const open = (openNo && all?.find((r) => r.room_no === openNo)) || null;
+
+  // Сүүлийн мөрийг дүүргэх хоосон нүд (flex:1 нүд сунахгүй)
+  const padded = useMemo(() => {
+    const rest = list.length % cols;
+    return rest === 0 ? list : [...list, ...Array.from({ length: cols - rest }, () => null)];
+  }, [list, cols]);
 
   return (
-    <Screen title="Өрөөний самбар" subtitle={rooms.data ? `${rooms.data.totals.occupied}/${rooms.data.totals.capacity} ор` : undefined}>
+    <Screen
+      title="Өрөөний самбар"
+      subtitle={rooms.data ? `${rooms.data.totals.occupied}/${rooms.data.totals.capacity} ор дүүрсэн` : undefined}
+      right={<Button small title="Ээлж солих өдөр" onPress={() => router.push('/shift-day')} />}
+      maxWidth={wide ? WIDE_MAX : undefined}>
       <DateBar value={date} onChange={setDate} />
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipBar} contentContainerStyle={styles.chips}>
         <Chip label="Бүх ээлж" selected={!shift} onPress={() => setShift('')} />
         {shifts.map((s) => (
-          <Chip key={s} label={s} selected={shift === s} onPress={() => setShift(s)} />
+          <Chip key={s} label={`Ээлж ${s}`} selected={shift === s} onPress={() => setShift(s)} />
         ))}
       </ScrollView>
       {blocks.length > 1 ? (
@@ -47,78 +82,46 @@ export default function BoardScreen() {
           ))}
         </ScrollView>
       ) : null}
-      <AsyncView state={rooms} isEmpty={(d) => d.rooms.length === 0} empty={{ title: 'Өрөө алга', hint: 'Ирцийн файл импортлоогүй эсвэл өрөө тохируулаагүй байна.' }} loadingLabel="Өрөөнүүдийг ачаалж байна…">
+      <AsyncView
+        state={rooms}
+        isEmpty={(d) => d.rooms.length === 0}
+        empty={{
+          title: 'Өрөө алга',
+          hint: 'Ирцийн файл импортлоогүй эсвэл өрөө тохируулаагүй байна.',
+        }}
+        loadingLabel="Өрөөнүүдийг ачаалж байна…">
         {(d) => (
-          <>
-            <View style={styles.totals}>
-              {(
-                [
-                  ['Өглөө', d.totals.breakfast],
-                  ['Өдөр', d.totals.lunch],
-                  ['Орой', d.totals.dinner],
-                  ['Ор хоног', d.totals.bed_night],
-                ] as const
-              ).map(([k, v]) => (
-                <View key={k} style={styles.total}>
-                  <ThemedText type="smallBold">{v}</ThemedText>
-                  <ThemedText type="small" themeColor="textSecondary">
-                    {k}
-                  </ThemedText>
-                </View>
-              ))}
-            </View>
-            <FlatList
-              data={list}
-              keyExtractor={(r) => r.room_no}
-              numColumns={2}
-              columnWrapperStyle={styles.gridRow}
-              contentContainerStyle={styles.grid}
-              renderItem={({ item }) => {
-                const s = levelStyle(item.level, item.occupied);
-                return (
-                  <Card style={styles.room} onPress={() => setOpen(item)} accessibilityLabel={`Өрөө ${item.room_no}, ${item.occupied}/${item.room_size}`}>
-                    <View style={styles.roomHead}>
-                      <ThemedText type="smallBold">№ {item.room_no}</ThemedText>
-                      <View style={[styles.badge, { backgroundColor: s.bg }]}>
-                        <ThemedText type="small" style={{ color: s.fg, fontSize: 12 }}>
-                          {s.label}
-                        </ThemedText>
-                      </View>
-                    </View>
-                    <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
-                      {item.room_type ?? '—'}
-                    </ThemedText>
-                    <ThemedText type="small">
-                      <ThemedText type="smallBold" style={{ color: s.fg }}>
-                        {item.occupied}
-                      </ThemedText>{' '}
-                      / {item.room_size} ор
-                    </ThemedText>
-                  </Card>
-                );
-              }}
-            />
-          </>
+          <FlatList
+            key={`cols-${cols}`}
+            data={padded}
+            keyExtractor={(r, i) => r?.room_no ?? `pad-${i}`}
+            numColumns={cols}
+            columnWrapperStyle={styles.gridRow}
+            contentContainerStyle={styles.grid}
+            style={styles.list}
+            refreshing={rooms.loading}
+            onRefresh={rooms.reload}
+            ListHeaderComponent={
+              <View style={styles.header}>
+                <TotalsBar totals={d.totals} />
+                <LevelLegend
+                  counts={counts}
+                  value={level}
+                  onChange={setLevel}
+                  extra={<Chip label={dense ? 'Нягт ✓' : 'Нягт'} selected={dense} onPress={() => setDense((v) => !v)} />}
+                />
+              </View>
+            }
+            ListEmptyComponent={
+              <ThemedText type="small" themeColor="textSecondary" style={styles.none}>
+                Энэ шүүлтэд өрөө алга.
+              </ThemedText>
+            }
+            renderItem={({ item }) => (item ? <RoomTile room={item} dense={dense} onPress={() => setOpenNo(item.room_no)} /> : <View style={styles.pad} />)}
+          />
         )}
       </AsyncView>
-      <Sheet visible={!!open} title={open ? `Өрөө ${open.room_no} · ${open.occupied}/${open.room_size}` : ''} onClose={() => setOpen(null)}>
-        {open && open.occupants.length === 0 ? (
-          <ThemedText type="small" themeColor="textSecondary">
-            Энэ өдөр хүнгүй.
-          </ThemedText>
-        ) : (
-          open?.occupants.map((o) => (
-            <Card key={o.employee_id}>
-              <ThemedText type="smallBold">
-                {o.surname} {o.name}
-              </ThemedText>
-              <ThemedText type="small" themeColor="textSecondary">
-                {o.emp_code ?? 'ID-гүй'} · Ээлж {o.shift_code ?? '—'} · {o.code}
-              </ThemedText>
-            </Card>
-          ))
-        )}
-      </Sheet>
+      <RoomSheet room={open} date={date} onClose={() => setOpenNo(null)} onSaved={rooms.reload} />
     </Screen>
   );
 }
@@ -126,11 +129,10 @@ export default function BoardScreen() {
 const styles = StyleSheet.create({
   chipBar: { flexGrow: 0, flexShrink: 0 },
   chips: { gap: Spacing.two, alignItems: 'center' },
-  totals: { flexDirection: 'row', justifyContent: 'space-between', gap: Spacing.two },
-  total: { alignItems: 'center', flex: 1 },
-  grid: { gap: Spacing.two, paddingBottom: Spacing.five },
-  gridRow: { gap: Spacing.two },
-  room: { flex: 1, flexBasis: 0 },
-  roomHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: Spacing.one },
-  badge: { paddingHorizontal: 6, borderRadius: 6 },
+  list: { flex: 1 },
+  header: { gap: Spacing.two + 4, marginBottom: Spacing.one },
+  grid: { gap: GAP, paddingBottom: Spacing.five },
+  gridRow: { gap: GAP },
+  pad: { flex: 1 },
+  none: { textAlign: 'center', padding: Spacing.four },
 });

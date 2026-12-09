@@ -1,5 +1,5 @@
 /** GET /api/settings-ийг нэг удаа татаж кэшлэнэ (ээлж/өдрийн код, жолоочийн төрөл). `reloadSettings()` = тохиргоо зассаны дараа. */
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 
 import type { SettingsResponse } from '@/domain/types/api';
 
@@ -29,17 +29,15 @@ export function reloadSettings(): Promise<void> {
 }
 
 export function useSettings(): { settings: SettingsResponse | undefined; error: string | null; reload: () => void } {
-  const settings = useSyncExternalStore(
-    (fn) => {
-      listeners.add(fn);
-      return () => listeners.delete(fn);
-    },
-    () => cache,
-    () => undefined,
-  );
-  const [, force] = useState(0);
+  const subscribe = (fn: () => void) => {
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+  };
+  const settings = useSyncExternalStore(subscribe, () => cache, () => undefined);
+  // алдаа ч store-ийн нэг хэсэг → хүсэлтийг өөр компонент илгээсэн байсан ч алдаа хүрнэ
+  const error = useSyncExternalStore(subscribe, () => lastError, () => null);
   useEffect(() => {
-    if (!cache && !inflight) reloadSettings().then(() => force((x) => x + 1));
+    if (!cache && !inflight) void reloadSettings();
   }, []);
-  return { settings, error: lastError, reload: () => void reloadSettings() };
+  return { settings, error, reload: () => void reloadSettings() };
 }

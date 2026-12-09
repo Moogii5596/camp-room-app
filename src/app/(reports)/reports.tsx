@@ -9,7 +9,7 @@ import { ScrollView, StyleSheet, View } from 'react-native';
 
 import { errorMessage, useApi, useSettings } from '@/api';
 import { AsyncView, ErrorState, LoadingState, useToast } from '@/components/feedback';
-import { isIsoDateString, ubToday } from '@/components/format';
+import { ubToday } from '@/components/format';
 import { downloadReport, type ReportPeriod } from '@/components/reports/download';
 import { MonthBar } from '@/components/reports/month-bar';
 import { MealTable, MealTotals, SummaryTable } from '@/components/reports/tables';
@@ -20,7 +20,8 @@ import { Card } from '@/components/ui/card';
 import { Chip } from '@/components/ui/chip';
 import { TextField } from '@/components/ui/text-field';
 import { Spacing } from '@/constants/theme';
-import { monthRange } from '@/domain/schedule';
+import { monthsInRange } from '@/domain/report/period';
+import { isIsoDate, monthRange } from '@/domain/schedule';
 import type { SettingsResponse } from '@/domain/types/api';
 
 type Tab = 'meals' | 'summary' | 'excel';
@@ -78,23 +79,24 @@ function MonthReport({ month, tab, settings }: { month: string; tab: 'meals' | '
   );
 }
 
-function monthsBetween(from: string, to: string): number {
-  return (Number(to.slice(0, 4)) - Number(from.slice(0, 4))) * 12 + Number(to.slice(5, 7)) - Number(from.slice(5, 7)) + 1;
-}
-
 function ExcelPanel({ settings, initialMonth }: { settings: SettingsResponse; initialMonth: string }) {
   const toast = useToast();
   const [month, setMonth] = useState(initialMonth);
+  // Анхны хугацаа = сонгосон сар (өнгөрсөн бол бүтэн сар, энэ сар бол өнөөдрийг хүртэл)
   const [from, setFrom] = useState(() => monthRange(initialMonth).from);
-  const [to, setTo] = useState(() => ubToday());
+  const [to, setTo] = useState(() => {
+    const end = monthRange(initialMonth).to;
+    const today = ubToday();
+    return today >= monthRange(initialMonth).from && today < end ? today : end;
+  });
   const [busy, setBusy] = useState<'month' | 'range' | null>(null);
 
   const rangeError =
-    !isIsoDateString(from) || !isIsoDateString(to)
+    !isIsoDate(from) || !isIsoDate(to)
       ? 'Огноог ЖЖЖЖ-СС-ӨӨ хэлбэрээр оруулна уу.'
       : to < from
         ? 'Дуусах огноо эхлэхээс өмнө байна.'
-        : monthsBetween(from, to) > MAX_RANGE_MONTHS
+        : monthsInRange(from, to).length > MAX_RANGE_MONTHS
           ? `Хугацаа ${MAX_RANGE_MONTHS} сараас ихгүй байна.`
           : null;
 

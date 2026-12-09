@@ -11,8 +11,10 @@ import {
   normalizePhone,
   parseDateCell,
   parseShiftChangeRows,
+  pickFileShiftCode,
   planShiftChange,
   readShiftChangeFile,
+  resolveShiftCodeChoices,
   ShiftChangeFormatError,
   type PlanEmployee,
   type PlanStay,
@@ -189,6 +191,24 @@ describe('дүрэм (PRD §2.9) — бодит файл', () => {
     expect(plan.summary.rows).toBe(293);
   });
 
+  it('shift_code (PRD §2.9, 2026-12-09): автоматаар солихгүй — ирцийн DB-ээс өөр 4 ажилтан (B→A 3, B→D 1) жагсаалтад', () => {
+    const plan = planShiftChange({ ...base, stays: att.stays });
+    expect(plan.employee_patches.some((p) => 'shift_code' in p.patch)).toBe(false);
+    const pairs = plan.shift_code_changes.map((c) => `${c.old}→${c.new}`).sort();
+    expect(pairs).toEqual(['B→A', 'B→A', 'B→A', 'B→D']);
+    for (const c of plan.shift_code_changes) {
+      const emp = att.employees.find((e) => e.id === c.employee_id)!;
+      expect(c.old).toBe(emp.shift_code);
+      expect(c.src_rows.map((r) => rows.find((x) => x.src_row === r)!.shift_code)).toEqual(c.src_rows.map(() => c.new));
+      expect(c.label).toContain(emp.name);
+    }
+    // Хоосон DB: бүгд шинэ ажилтан → жагсаалт хоосон, шинэ ажилтан файлын кодоор (4 NEW)
+    const fresh = planShiftChange({ ...base, employees: [] });
+    expect(fresh.shift_code_changes).toEqual([]);
+    expect(fresh.new_employees.filter((n) => n.employee.shift_code === 'NEW')).toHaveLength(4);
+    expect(fresh.new_employees.every((n) => n.employee.shift_code)).toBe(true);
+  });
+
   it('хоосон төлөвөөс: R1 → өөрийн ээлжийн явах өдрийн өмнөх өдөр хүртэл R, D1, OVERTIME', () => {
     const plan = planShiftChange(base);
     const codesOf = (src_row: number) =>
@@ -361,5 +381,73 @@ describe('дүрэм — тусгай тохиолдол', () => {
     // OVERTIME 11/19 (Пүрэв) → 11/25 (B ирэх Лхагва) хүртэл R, 11/26 D1
     const o = plan.stay_ops.filter((x) => x.employee_id === 2 && x.op === 'upsert');
     expect(o.at(-1)).toMatchObject({ date: '2026-11-26', code: 'D1', planned: 1 });
+  });
+});
+
+describe('ээлжийн кодын зөрүү ба сонголт (codes.ts, PRD §2.9 2026-12-09)', () => {
+  const emp = (id: number, shift_code: string | null): PlanEmployee => ({
+    id, emp_code: String(id), raw_id: String(id), surname: 'Овог', name: `Нэр${id}`, job_position: null, shift_code,
+    phone: null, department: null, active: 1,
+  });
+  const row = (src_row: number, emp_code: string, p: Partial<ParsedShiftChangeRow>): ParsedShiftChangeRow => ({
+    src_row, shift_code: 'C', emp_code, raw_id: emp_code, surname: 'Овог', name: `Нэр${emp_code}`, job_position: null,
+    phone: null, department: null, note: 'R1', date: '2026-11-11', room_no: null, ...p,
+  });
+  const plan = (rows: ParsedShiftChangeRow[], employees: PlanEmployee[]) =>
+    planShiftChange({ rows, employees, schedules: SCHEDULES, shiftCodes: SHIFT_CODES, rooms: [], stays: [] });
+
+  it('хамгийн сүүлийн огноо (тэнцвэл их src_row); танигдаагүй/хоосон кодыг алгасна', () => {
+    const known = (c: string) => SHIFT_CODES.some((s) => s.code === c);
+    expect(
+      pickFileShiftCode(
+        [
+          { src_row: 9, date: '2026-11-11', shift_code: 'A' },
+          { src_row: 3, date: '2026-11-12', shift_code: 'B' },
+          { src_row: 4, date: '2026-11-12', shift_code: 'D' },
+          { src_row: 10, date: '2026-11-20', shift_code: 'Q' },
+          { src_row: 11, date: '2026-11-21', shift_code: null },
+        ],
+        known,
+      ),
+    ).toEqual({ value: 'D', src_rows: [3, 4, 9] });
+    expect(pickFileShiftCode([{ src_row: 1, date: '2026-11-11', shift_code: 'Q' }], known)).toBeNull();
+  });
+
+  it('old=null, хуваарьтай → хуваарьгүй (A→NEW) ч жагсаана; ижил код, шинэ ажилтан орохгүй; stays файлын кодоор', () => {
+    const p = plan(
+      [
+        row(2, '1', { shift_code: 'A' }), // null → A
+        row(3, '2', { shift_code: 'NEW' }), // A → NEW (хуваарьгүй)
+        row(4, '3', { shift_code: 'C' }), // C = C
+        row(5, '4', { shift_code: 'B', note: 'D1', date: '2026-11-12' }), // C → B (сүүлийн огноо)
+        row(6, '4', { shift_code: 'C' }),
+        row(7, '99', { shift_code: 'D' }), // шинэ ажилтан
+      ],
+      [emp(1, null), emp(2, 'A'), emp(3, 'C'), emp(4, 'C')],
+    );
+    expect(p.shift_code_changes).toEqual([
+      { employee_id: 1, label: 'Овог Нэр1 (1)', src_rows: [2], old: null, new: 'A' },
+      { employee_id: 2, label: 'Овог Нэр2 (2)', src_rows: [3], old: 'A', new: 'NEW' },
+      { employee_id: 4, label: 'Овог Нэр4 (4)', src_rows: [5, 6], old: 'C', new: 'B' },
+    ]);
+    expect(p.employee_patches.some((x) => 'shift_code' in x.patch)).toBe(false);
+    expect(p.warnings.filter((w) => w.includes('ээлжийг өөрчлөөгүй'))).toEqual([]);
+    expect(p.new_employees.map((n) => n.employee.shift_code)).toEqual(['D']);
+    // Stays төлөвлөлт файлын мөрийг дагана: ажилтан 1 (DB-д ээлжгүй) A-гаар ирсэн → A 11/19-нд явна → 11/18 хүртэл R
+    const e1 = p.stay_ops.filter((o) => o.employee_id === 1 && o.op === 'upsert').map((o) => o.date);
+    expect(e1.at(-1)).toBe('2026-11-18');
+    expect(p.events.find((e) => e.src_row === 2)?.shift_code).toBe('A');
+  });
+
+  it('сонголт: apply → солих, false/байхгүй → хэвээр; жагсаалтад байхгүй / давхардсан → алдаа', () => {
+    const changes = plan([row(2, '1', { shift_code: 'A' }), row(3, '2', { shift_code: 'B' })], [emp(1, 'C'), emp(2, 'D')]).shift_code_changes;
+    expect(changes.map((c) => c.employee_id)).toEqual([1, 2]);
+    expect(resolveShiftCodeChoices(changes, [])).toEqual({ apply: [], error: null });
+    expect(resolveShiftCodeChoices(changes, [{ employee_id: 1, apply: true }, { employee_id: 2, apply: false }])).toEqual({
+      apply: [changes[0]],
+      error: null,
+    });
+    expect(resolveShiftCodeChoices(changes, [{ employee_id: 3, apply: true }]).error).toMatch(/#3/);
+    expect(resolveShiftCodeChoices(changes, [{ employee_id: 1, apply: true }, { employee_id: 1, apply: false }]).error).toMatch(/давхардсан/);
   });
 });

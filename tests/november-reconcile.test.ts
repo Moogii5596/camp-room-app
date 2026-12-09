@@ -613,16 +613,63 @@ describe.skipIf(!importPipeline)('d. A02-3 import pipeline (POST /api/import/* �
     const before = await staysOf();
     const dry = (await p.call<ImportDryRunResponse>('POST', '/api/import/dry-run', body)).body;
     expect(dry.summary).toEqual({ rows: 293, added: 0, changed: 293, unchanged: 0, conflicts: 0 });
+    // A06-3 (PRD §2.9, user decision 2026-12-09): shift_code differences are listed, never written automatically
+    expect(dry.shift_code_changes.map((x) => `${x.old}→${x.new}`).sort()).toEqual(['B→A', 'B→A', 'B→A', 'B→D']);
     const c = (await p.call<ImportCommitResponse>('POST', '/api/import/commit', { ...body, device: DEVICE, resolutions: [] })).body;
-    expect(c).toMatchObject({ added: 0, changed: 293, skipped: 0 });
+    expect(c).toMatchObject({ added: 0, changed: 293, skipped: 0, shift_codes_changed: 0 });
     const log = await p.history({ import_id: c.import_id });
     const actions = Object.fromEntries([...new Set(log.map((x) => x.action))].map((a) => [a, log.filter((x) => x.action === a).length]));
-    // in→R1 / out→D1 of the file are already in the attendance import → no stay write; employee fields (shift_code B→A etc.,
-    // phone, department, …) updated from the file
-    expect(actions).toEqual({ 'shift_changes.insert': 293, 'employee.update': 436, 'import.commit': 1 });
+    // in→R1 / out→D1 of the file are already in the attendance import → no stay write; employee fields (phone, department, …)
+    // updated from the file. Was 436 before A06-3: the 4 shift_code updates (B→A ×3, B→D) are no longer automatic
+    // (commit without shift_code_choices = «хэвээр» for all).
+    expect(actions).toEqual({ 'shift_changes.insert': 293, 'employee.update': 432, 'import.commit': 1 });
+    expect(log.some((x) => x.field === 'shift_code')).toBe(false);
+    const emps = new Map((await employees()).map((e) => [e.id, e]));
+    for (const x of dry.shift_code_changes) expect(emps.get(x.employee_id)!.shift_code).toBe(x.old);
     expect(new Set(log.map((x) => x.at)).size).toBe(1);
     expect(log.every((x) => x.source === 'import' && x.import_id === c.import_id)).toBe(true);
     expect(await staysOf()).toEqual(before);
+  });
+
+  it('ShiftChange shift_code choices (A06-3): «хэвээр» still listed after commit; «солих» writes + employee.update log; bad choice → 400', async () => {
+    const body = { file_name: 'ShiftChange.xlsx', file_kind: 'shiftchange' as const, month: null, shiftchange_rows: fx.shiftChange.rows };
+    const dry = (await p.call<ImportDryRunResponse>('POST', '/api/import/dry-run', body)).body;
+    expect(dry.shift_code_changes).toHaveLength(4); // the previous commit kept all
+    const [first, second] = dry.shift_code_changes;
+    // invalid choices → 400 validation, nothing written
+    const bad = async (shift_code_choices: unknown) =>
+      (await p.call<{ error: { code: string } }>('POST', '/api/import/commit', { ...body, device: DEVICE, resolutions: [], shift_code_choices }, [400])).body;
+    expect((await bad([{ employee_id: 999999, apply: true }])).error.code).toBe('validation');
+    expect((await bad([{ employee_id: first.employee_id, apply: true }, { employee_id: first.employee_id, apply: false }])).error.code).toBe('validation');
+    expect((await bad([{ employee_id: first.employee_id, apply: 'yes' }])).error.code).toBe('validation');
+    expect(
+      (await p.call<{ error: { code: string } }>('POST', '/api/import/commit', {
+        file_name: 'x.xlsx', file_kind: 'attendance', month: MONTH, attendance_rows: [], device: DEVICE, resolutions: [],
+        shift_code_choices: [{ employee_id: first.employee_id, apply: true }],
+      }, [400])).body.error.code,
+    ).toBe('validation');
+
+    const c = (
+      await p.call<ImportCommitResponse>('POST', '/api/import/commit', {
+        ...body, device: DEVICE, resolutions: [],
+        shift_code_choices: [{ employee_id: first.employee_id, apply: true }, { employee_id: second.employee_id, apply: false }],
+      })
+    ).body;
+    expect(c.shift_codes_changed).toBe(1);
+    const log = await p.history({ import_id: c.import_id });
+    expect(log.filter((x) => x.action === 'employee.update').map((x) => [x.employee_id, x.field, x.old_value, x.new_value])).toEqual([
+      [first.employee_id, 'shift_code', first.old, first.new],
+    ]);
+    expect(new Set(log.map((x) => x.at)).size).toBe(1); // one batch with the rest of the commit
+    if (p.sql) {
+      const ops = p.sql(`SELECT DISTINCT op_id FROM change_log WHERE import_id = ${c.import_id}`);
+      expect(ops).toHaveLength(1);
+    }
+    const emps = new Map((await employees()).map((e) => [e.id, e]));
+    expect(emps.get(first.employee_id)!.shift_code).toBe(first.new);
+    expect(emps.get(second.employee_id)!.shift_code).toBe(second.old);
+    const again = (await p.call<ImportDryRunResponse>('POST', '/api/import/dry-run', body)).body;
+    expect(again.shift_code_changes.map((x) => x.employee_id)).toEqual(dry.shift_code_changes.slice(1).map((x) => x.employee_id));
   });
 });
 /** Reference over-capacity rooms (room:people, size 4) on the shift-change nights, user decision 2026-12-09 (PRD §6.2). */

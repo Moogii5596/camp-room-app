@@ -33,6 +33,7 @@ interface Form {
   occupant_kind: OccupantKind;
   company: string;
   is_new_hire_room: boolean;
+  active: boolean;
 }
 
 const toForm = (r: RoomOccupancyDto): Form => ({
@@ -42,6 +43,7 @@ const toForm = (r: RoomOccupancyDto): Form => ({
   occupant_kind: r.occupant_kind,
   company: r.company ?? '',
   is_new_hire_room: r.is_new_hire_room,
+  active: r.active,
 });
 
 type RoomChanges = Omit<UpdateRoomRequest, keyof OptimisticMeta>;
@@ -77,6 +79,7 @@ export function RoomSheet({ room, date, onClose, onSaved }: { room: RoomOccupanc
     const company = form.company.trim() || null;
     if (company !== (room.company ?? null)) d.company = company;
     if (form.is_new_hire_room !== room.is_new_hire_room) d.is_new_hire_room = form.is_new_hire_room;
+    if (form.active !== room.active) d.active = form.active;
     return d;
   };
 
@@ -193,6 +196,7 @@ export function RoomSheet({ room, date, onClose, onSaved }: { room: RoomOccupanc
                 onChange={(v) => setForm({ ...form, under_repair: v })}
               />
               <Toggle label="Шинэ ажилтны өрөө" value={form.is_new_hire_room} onChange={(v) => setForm({ ...form, is_new_hire_room: v })} />
+              <Toggle label="Идэвхтэй" hint="Идэвхгүй өрөөнд оноохгүй, нийт багтаамжид тооцохгүй" value={form.active} onChange={(v) => setForm({ ...form, active: v })} />
             </View>
           ) : (
             <View style={[styles.infoGrid, { borderColor: t.border }]}>
@@ -202,6 +206,7 @@ export function RoomSheet({ room, date, onClose, onSaved }: { room: RoomOccupanc
               <Info k="Компани" v={room.company ?? '—'} />
               <Info k="Засвартай" v={room.under_repair ? 'Тийм' : 'Үгүй'} />
               <Info k="Шинэ ажилтны" v={room.is_new_hire_room ? 'Тийм' : 'Үгүй'} />
+              <Info k="Идэвхтэй" v={room.active ? 'Тийм' : 'Үгүй'} />
             </View>
           )}
 

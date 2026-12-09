@@ -82,7 +82,7 @@ describe('туслахууд', () => {
     });
   });
   it('groupOccupants', () => {
-    const o = (employee_id: number, room_no: string) => ({ employee_id, room_no, code: 'R', emp_code: null, surname: null, name: 'x', shift_code: null });
+    const o = (employee_id: number, room_no: string) => ({ employee_id, room_no, code: 'R', emp_code: null, surname: null, name: 'x', shift_code: null, next_code: null });
     const m = groupOccupants([o(1, '801'), o(2, '802'), o(3, '801')]);
     expect(m.get('801')!.map((x) => x.employee_id)).toEqual([1, 3]);
     expect(m.get('802')!.length).toBe(1);

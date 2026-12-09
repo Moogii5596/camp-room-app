@@ -28,14 +28,17 @@ export interface OccupantRow {
   surname: string | null;
   name: string;
   shift_code: string | null;
+  /** Дараа өдрийн код (D1 бол ээлж солих шөнө тоологдохгүй — PRD §6.2) */
+  next_code: string | null;
 }
 
 /** date-ийн stays (өрөөтэй) + ажилтны мэдээлэл. room_no өгвөл тэр өрөөний. */
 export const occupantsStmt = (db: D1Database, date: string, room_no?: string) =>
   db
     .prepare(
-      `SELECT s.employee_id, s.room_no, s.code, e.emp_code, e.surname, e.name, e.shift_code
+      `SELECT s.employee_id, s.room_no, s.code, e.emp_code, e.surname, e.name, e.shift_code, n.code AS next_code
        FROM stays s JOIN employees e ON e.id = s.employee_id
+       LEFT JOIN stays n ON n.employee_id = s.employee_id AND n.date = date(?1, '+1 day')
        WHERE s.date = ?1 AND s.room_no IS NOT NULL AND (?2 IS NULL OR s.room_no = ?2)
        ORDER BY s.room_no, e.surname, e.name`,
     )

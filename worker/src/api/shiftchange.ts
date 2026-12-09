@@ -366,15 +366,17 @@ async function shiftDay(db: D1Database, date: IsoDate): Promise<ShiftDayResponse
   const unassigned = today.filter((r) => r.s_room === null && isOnsiteCode(r.s_code)).map((r) => dto(r, null)).sort(byRoomName);
 
   // Чөлөөлөгдөх өрөө: маргаашийн шөнийн дүүргэлт өнөөдрийнхөөс бага
-  const occ = (list: DayRow[], d: IsoDate) => {
+  // Өнөөдрийн шөнө: маргааш D1-ээр явах хүн тоологдохгүй (PRD §6.2). Маргаашийн дараах код энд уншигдаагүй → null.
+  const tomCode = new Map(tom.map((r) => [r.id, r.s_code]));
+  const occ = (list: DayRow[], d: IsoDate, next?: Map<number, string | null>) => {
     const m = new Map<string, Occupant[]>();
     for (const r of list) {
       if (!r.s_room) continue;
-      m.set(r.s_room, [...(m.get(r.s_room) ?? []), { employee_id: r.id, shift_code: r.shift_code, code: r.s_code }]);
+      m.set(r.s_room, [...(m.get(r.s_room) ?? []), { employee_id: r.id, shift_code: r.shift_code, code: r.s_code, next_code: next?.get(r.id) ?? null }]);
     }
     return new Map([...m].map(([room, os]) => [room, nightOccupancy(os, schedules, d)]));
   };
-  const occToday = occ(today, date);
+  const occToday = occ(today, date, tomCode);
   const occTom = occ(tom, tomorrow);
   const freed_rooms = rows<Pick<RoomRow, 'room_no' | 'room_size' | 'active'>>(roomR)
     .filter((r) => r.active && (occTom.get(r.room_no) ?? 0) < (occToday.get(r.room_no) ?? 0))

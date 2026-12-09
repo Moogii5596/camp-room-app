@@ -121,11 +121,23 @@ describe('дүүргэлт (PRD §6.2)', () => {
     expect(g.has('NEW')).toBe(false);
   });
 
-  it('солих шөнө (A R + D R1) нийлэхгүй: 4+4 → 4', () => {
-    const o = [...occ('A', 'R', 4), ...occ('D', 'R1', 4, 10)];
-    const n = nightOccupancy(o, SCHEDULES, '2026-11-18');
+  it('солих шөнө: маргааш D1-ээр явах хүн тоологдохгүй, ирсэн R1 тоологдоно: 4+4 → 4', () => {
+    const leaving = occ('A', 'R', 4).map((o) => ({ ...o, next_code: 'D1' }));
+    const n = nightOccupancy([...leaving, ...occ('D', 'R1', 4, 10)]);
     expect(n).toBe(4);
     expect(occupancyLevel({ room_size: 4, under_repair: 0 }, n)).toBe('дүүрсэн');
+  });
+
+  it('солих шөнө: ирсэн R1 + сунгасан (OVERTIME, маргааш R) тоологдоно → хэтэрсэн', () => {
+    const leaving = occ('B', 'R', 2).map((o) => ({ ...o, next_code: 'D1' }));
+    const overtime = occ('B', 'R', 2, 20).map((o) => ({ ...o, next_code: 'R' }));
+    const n = nightOccupancy([...leaving, ...overtime, ...occ('C', 'R1', 4, 10)]);
+    expect(n).toBe(6);
+    expect(occupancyLevel({ room_size: 4, under_repair: 0 }, n)).toBe('хэтэрсэн');
+  });
+
+  it('хос ээлж хоёулаа (ээлж солих бус шөнө) — ИХ-ийг авахгүй, нийлж тоологдоно', () => {
+    expect(nightOccupancy([...occ('A', 'R', 3), ...occ('D', 'R', 2, 10)])).toBe(5);
   });
 
   it('D-код тоологдохгүй', () => {
@@ -149,42 +161,39 @@ describe('дүүргэлт (PRD §6.2)', () => {
     expect(occupancyLevel({ room_size: 4, under_repair: false }, 3)).toBe('сул');
   });
 
-  it('бодит ирцийн файл: шөнийн дүүргэлт хос ээлжийг нийлүүлэхгүй', () => {
+  it('бодит ирцийн файл: маргааш D1-ээр явах хүнийг тоолохгүй (ээлж солих шөнө)', () => {
     const res = parseAttendanceFile(readFileSync(resolve(__dirname, '../../../docs/Өрөө бүртгэл.xlsx')));
+    const next = (date: string) => {
+      const d = new Date(`${date}T00:00:00Z`);
+      d.setUTCDate(d.getUTCDate() + 1);
+      return d.toISOString().slice(0, 10);
+    };
     const night = (date: string) => {
       const byRoom = new Map<string, Occupant[]>();
       res.rows.forEach((r, i) => {
         const code = r.days[date];
-        if (code && r.room_no) byRoom.set(r.room_no, [...(byRoom.get(r.room_no) ?? []), { employee_id: i, shift_code: r.shift_code, code }]);
+        if (code && r.room_no)
+          byRoom.set(r.room_no, [...(byRoom.get(r.room_no) ?? []), { employee_id: i, shift_code: r.shift_code, code, next_code: r.days[next(date)] ?? null }]);
       });
       let sum = 0;
       let onsite = 0;
-      let derived = 0;
-      let bothAD = 0;
+      let leaving = 0;
       for (const [, o] of byRoom) {
-        const occ = nightOccupancy(o, SCHEDULES, date);
-        sum += occ;
+        const n = nightOccupancy(o);
         const on = o.filter((x) => isOnsiteCode(x.code));
+        const lv = on.filter((x) => x.next_code === 'D1').length;
+        expect(n).toBe(on.length - lv);
+        sum += n;
         onsite += on.length;
-        // бие даасан тооцоо: хонож буй − Σ хос бүлэг min(хуваариараа кемпт ээлж 1, ээлж 2)
-        const inRot = (c: string) =>
-          on.filter((x) => x.shift_code === c && ['R1', 'R'].includes(projectedCode(SCHEDULES.find((s) => s.shift_code === c)!, date) ?? '')).length;
-        const expected = on.length - Math.min(inRot('A'), inRot('D')) - Math.min(inRot('B'), inRot('C'));
-        expect([o.length, occ]).toEqual([o.length, expected]);
-        derived += expected;
-        if (inRot('A') && inRot('D')) bothAD++;
+        leaving += lv;
       }
-      return { sum, onsite, derived, bothAD };
+      return { sum, onsite, leaving, rooms: byRoom };
     };
-    // 11/18: файлд D-ийн ирэлт (R1) алга → A ба D нэг өрөөнд зэрэг хонохгүй, дүүргэлт = хонож буй хүн
-    const n18 = night('2026-11-18');
-    expect(n18).toEqual({ sum: 283, onsite: 283, derived: 283, bothAD: 0 });
-    // 11/4: A ирсэн (R1) + D явахын өмнөх шөнө (R) — 53 өрөөнд хоёулаа, нийлүүлэхгүй
+    // 11/4 (A ирэх, D маргааш явах): хонож буй 434-өөс маргааш D1-ээр явах хүн хасагдана
     const n04 = night('2026-11-04');
-    expect(n04.sum).toBe(n04.derived);
-    expect(n04.sum).toBe(329);
     expect(n04.onsite).toBe(434);
-    expect(n04.bothAD).toBe(53);
+    expect(n04.sum).toBe(n04.onsite - n04.leaving);
+    expect(n04.leaving).toBeGreaterThan(100);
   });
 
   it('хазайсан өрөөний анхааруулга', () => {

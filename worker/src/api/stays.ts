@@ -260,7 +260,7 @@ async function bulkMovement(
       const target = op && op.kind !== 'delete' ? op.after.room_no : null;
       const r = target ? rooms.get(target) : undefined;
       if (r && target) {
-        const mine: OccupantRow = { employee_id: id, room_no: target, code, emp_code: e.emp_code, surname: e.surname, name: e.name, shift_code: e.shift_code };
+        const mine: OccupantRow = { employee_id: id, room_no: target, code, emp_code: e.emp_code, surname: e.surname, name: e.name, shift_code: e.shift_code, next_code: null };
         const others = roomOcc(target).filter((o) => o.employee_id !== id);
         const occupied = nightOccupancy([...others, mine], schedules, date);
         const before = nightOccupancy(roomOcc(target), schedules, date);
@@ -332,7 +332,7 @@ async function roomMove(db: D1Database, body: RoomMoveRequest): Promise<RoomMove
   const myCode = stays.find((s) => s.date === from_date)?.code ?? 'R';
   const others = rows<OccupantRow>(occR).filter((o) => o.employee_id !== employee_id);
   const occupied = nightOccupancy(
-    [...others, { employee_id, code: myCode, shift_code: e.shift_code }],
+    [...others, { employee_id, code: myCode, shift_code: e.shift_code, next_code: stays.find((s) => s.date === addDays(from_date, 1))?.code ?? null }],
     rows<ShiftScheduleRow>(schedR),
     from_date,
   );

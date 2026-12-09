@@ -1,9 +1,10 @@
-// Өрөөний дүүргэлт (PRD §6.2 «Дүүргэлтийн дүрэм»): тухайн шөнө хонож буй хүнээр, хос ээлжийн (A↔D, B↔C)
-// солих шөнийг нийлүүлэхгүй. Хос ээлж, хуваарь нь shift_schedule (тохиргоо)-оос — кодод хатуу бичихгүй.
+// Өрөөний дүүргэлт (PRD §6.2 «Дүүргэлтийн дүрэм», хэрэглэгч 2026-12-09 шийдсэн): тухайн шөнө хонож буй хүн,
+// маргааш өглөө D1-ээр (ээлжийн автобус) явах хүнийг тоолохгүй. Ирсэн (R1) + сунгасан (OVERTIME) хүн тоологдоно.
+// Хос ээлжээс ИХ-ийг авахгүй. Хос ээлж (A+D, B+C = хоёр ээлж хоёулаа байрладаг өрөө) — shift_schedule-аас.
 import type { OccupancyLevel } from '../types/api';
 import type { Bit, IsoDate, RoomRow } from '../types/db';
 import { isOnsiteCode } from '../schedule/autofill';
-import { projectedCode, type ShiftSchedule } from '../schedule/cycle';
+import type { ShiftSchedule } from '../schedule/cycle';
 
 export type PairedSchedule = ShiftSchedule & { pair_code: string | null };
 
@@ -12,7 +13,12 @@ export interface Occupant {
   employee_id: number;
   shift_code: string | null;
   code: string;
+  /** Маргаашийн (date+1) stays код; 'D1' бол энэ шөнийн дүүргэлтэд тоологдохгүй. Мэдэгдэхгүй бол undefined. */
+  next_code?: string | null;
 }
+
+/** Маргааш өглөө ээлжийн автобусаар явах код (PRD §2.2) */
+export const SHIFT_BUS_DEPARTURE = 'D1';
 
 /**
  * Хос ээлжийн бүлэг: ээлж → бүлгийн нэр ('A+D'). pair_code-оор холбогдсон ээлжүүд нэг бүлэгт
@@ -46,33 +52,20 @@ export function pairGroups(schedules: readonly PairedSchedule[]): Map<string, st
 }
 
 /**
- * Тухайн шөнийн дүүргэлт: зөвхөн хонож буй (R, R1–R3) хүн; D-код тоологдохгүй.
- * Хуваарийнхаа дагуу кемпт (төсөөлсөн R1/R) хүмүүсийг хос бүлгээр нь бүлэглэж, бүлэг доторх ээлжүүдийн
- * ИХ-ийг авна (A-ийн R + D-ийн R1 солих шөнө нийлэхгүй); бүлгүүдийг нэмнэ. Хуваариас гадуурх
- * (overtime, ээлжийн бусаар, хуваарьгүй ээлж, ээлжгүй) хүн дээр нь нэмэгдэнэ.
+ * Тухайн шөнийн дүүргэлт (PRD §6.2): тэр шөнө хонож буй (R, R1–R3) хүн, D-код тоологдохгүй;
+ * маргааш D1-ээр явах (next_code = 'D1') хүнийг тоолохгүй — ээлж солих шөнө шинээр ирсэн R1 ба
+ * сунгасан хүн тоологдоно (жнь 706: 6 хүн → хэтэрсэн). Ажилтныг нэг л удаа.
+ * `schedules`, `date` нь хуучин дуудлагатай нийцүүлэхэд үлдсэн (одоо ашиглахгүй).
  */
-export function nightOccupancy(occupants: readonly Occupant[], schedules: readonly PairedSchedule[], date: IsoDate): number {
-  const byCode = new Map(schedules.map((s) => [s.shift_code, s]));
-  const groups = pairGroups(schedules);
+export function nightOccupancy(occupants: readonly Occupant[], _schedules?: readonly PairedSchedule[], _date?: IsoDate): number {
   const seen = new Set<number>();
-  const perShift = new Map<string, number>();
-  let extra = 0;
+  let total = 0;
   for (const o of occupants) {
     if (seen.has(o.employee_id)) continue;
     seen.add(o.employee_id);
-    if (!isOnsiteCode(o.code)) continue;
-    const s = o.shift_code ? byCode.get(o.shift_code) : undefined;
-    const p = s ? projectedCode(s, date) : null;
-    if (s && (p === 'R1' || p === 'R')) perShift.set(s.shift_code, (perShift.get(s.shift_code) ?? 0) + 1);
-    else extra++;
+    if (!isOnsiteCode(o.code) || o.next_code === SHIFT_BUS_DEPARTURE) continue;
+    total++;
   }
-  const perGroup = new Map<string, number>();
-  for (const [shift, n] of perShift) {
-    const g = groups.get(shift) ?? shift;
-    perGroup.set(g, Math.max(perGroup.get(g) ?? 0, n));
-  }
-  let total = extra;
-  for (const n of perGroup.values()) total += n;
   return total;
 }
 
@@ -98,7 +91,7 @@ export function skewedRoomWarnings(
     const shifts = [...(roomShifts.get(room_no) ?? [])].filter((c) => groups.has(c)).sort();
     const distinct = new Set(shifts.map((c) => groups.get(c)!));
     if (distinct.size > 1)
-      out.push(`Өрөө ${room_no}: ${shifts.join(', ')} ээлжүүд хос биш (${[...distinct].sort().join(' / ')}) — хазайсан өрөө, дүүргэлт нийлж тооцогдоно.`);
+      out.push(`Өрөө ${room_no}: ${shifts.join(', ')} ээлжүүд хос биш (${[...distinct].sort().join(' / ')}) — хазайсан өрөө, хоёр хосын хүн зэрэг тоологдоно.`);
   }
   return out;
 }

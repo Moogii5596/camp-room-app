@@ -9,7 +9,8 @@ tags: [lessons]
 # Алдааны сургамж
 > Зөвхөн давтагдах эсвэл 30+ мин зарцуулсан алдаа. Формат: `## YYYY-MM-DD — гарчиг` → шинж тэмдэг / шалтгаан / засвар (3 мөр). Бичихээс өмнө байгаа эсэхийг хайна.
 
-## 2026-12-09 — `.dev.vars`-ийн AUTH_HASH `\$` escape-тэй бол нэвтрэлт 401
-Шинж: зөв нууц үгээр `POST /api/auth/login` → 401 `invalid_credentials` (wrangler 4.16x).
-Шалтгаан: энэ хувилбарын dotenv `\$`-г задлахгүй, `\` тэмдэгт утганд үлдэнэ.
-Засвар: `AUTH_HASH='pbkdf2-sha256$…'` (ганц хашилтад, escape-гүй). Мөн `expo export` dist-ийг дахин үүсгэвэл `wrangler dev`-ийг дахин эхлүүл (assets 404).
+## 2026-12-09 — .dev.vars-ийн AUTH_HASH `\$` escape ажиллахгүй
+Шинж: local login үргэлж 401 `invalid_credentials` (зөв нууц үгтэй ч).
+Шалтгаан: wrangler 4.x dotenv `\$`-г буцааж задлахгүй — hash-д `\` үлдэж, `split('$')` таарахгүй.
+Засвар: `AUTH_HASH='pbkdf2-sha256$...'` (single quote); `scripts/auth/hash-password.mjs` ийм мөр хэвлэнэ. Local нууц үг ≥10 тэмдэгт.
+Мөн: `expo export` dist-ийг дахин үүсгэвэл `wrangler dev`-ийг дахин эхлүүл (эс бөгөөс assets 404).

@@ -5,6 +5,7 @@ export * from './detect';
 export * from './attendance';
 export * from './status';
 export * from './match';
+export * from './diff';
 
 import { readWorkbook } from './grid';
 import { detectFileKind } from './detect';

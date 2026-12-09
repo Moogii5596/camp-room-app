@@ -257,13 +257,27 @@ export interface SuggestRoomsResponse {
 
 // ───────────────────────── Ажилтан ─────────────────────────
 
-/** GET /api/employees?q&room_no&shift_code&active&limit&cursor — ухаалгай хайлт (ID/нэр/өрөө) */
+/**
+ * GET /api/employees?q&room_no&shift_code&active&no_room&no_id&no_shift&date&limit&cursor — ухаалгай хайлт (ID/нэр/өрөө).
+ * Boolean query: 'true' | '1' = үнэн, 'false' | '0' = худал (Worker `q.bool`); байхгүй = шүүхгүй.
+ * Шүүлтүүд хоорондоо AND.
+ */
 export interface ListEmployeesQuery {
   q?: string;
   room_no?: string;
   shift_code?: string;
   active?: boolean;
-  date?: IsoDate; // current_room_no-г энэ өдрөөр
+  /**
+   * true = `date`-ийн (default: өнөөдөр, УБ) `current_room_no` IS NULL — өөрөөр хэлбэл тэр өдрийн stays,
+   * үгүй бол өмнөх хамгийн ойрын (ROOM_LOOKBACK хоног доторх) stays мөрөнд өрөө алга. `current_room_no`-той яг ижил дүрэм.
+   * (GET /api/employees/unassigned нь өөр: зөвхөн тухайн өдрийн кемпт байгаа, room_no IS NULL мөр.)
+   */
+  no_room?: boolean;
+  /** true = ID-гүй ажилтан (employees.emp_code IS NULL) */
+  no_id?: boolean;
+  /** true = ээлжийн кодгүй ажилтан (employees.shift_code IS NULL) */
+  no_shift?: boolean;
+  date?: IsoDate; // current_room_no (ба no_room)-г энэ өдрөөр; default өнөөдөр (УБ)
   limit?: number;
   cursor?: string;
 }
@@ -368,6 +382,12 @@ export interface MovementEmployee {
   room_no?: string | null;
   /** Өдөр өөрийн ээлжээс өөр код (R1/R2/R3, D1/D2/D3) */
   code?: string;
+  /**
+   * Зөрчил шалгалт **stays** мөрүүд дээр (employees мөр БИШ): энэ ажилтны тухайн үйлдэл (planArrival/planDeparture)
+   * хөндөх өдрүүдийн (`date` болон түүнээс хойш бөглөх/хасах өдрүүд) stays мөрүүдийн MAX(updated_at)-тай харьцуулна.
+   * Серверийнх шинэ (эсвэл энд null боловч мөр байгаа) бол тэр ажилтан `reason: 'conflict'` (body.force=true бол дарна).
+   * undefined = шалгахгүй; хөндөх мөр байхгүй бол шалгахгүй.
+   */
   expected_updated_at?: IsoDateTimeUtc | null;
 }
 
@@ -406,7 +426,13 @@ export interface BulkDepartureRequest extends WriteMeta {
 }
 // Хариу: BulkMovementResponse
 
-/** POST /api/stays/room-move — өрөө солих: from_date-аас хойших stays.room_no (өмнөх өдрүүд хэвээр). */
+/**
+ * POST /api/stays/room-move — өрөө солих: from_date-аас хойших stays.room_no (өмнөх өдрүүд хэвээр).
+ * `expected_updated_at` (OptimisticMeta) нь **stays** мөрүүдтэй харьцуулна (employees мөр БИШ): энэ ажилтны
+ * `date >= from_date` бөгөөд `room_no !== new_room_no` (= өөрчлөгдөх) stays мөрүүдийн MAX(updated_at).
+ * Серверийнх шинэ, эсвэл null илгээсэн боловч ийм мөр байвал 409 (`field: 'room_no'`); force=true бол дарна.
+ * undefined = шалгахгүй; өөрчлөгдөх мөр байхгүй бол шалгахгүй.
+ */
 export interface RoomMoveRequest extends OptimisticMeta {
   employee_id: number;
   new_room_no: string;
@@ -509,11 +535,57 @@ export interface ImportDryRunResponse {
   conflicts: ImportConflict[];
   /** Хазайсан өрөөний анхааруулга (A+D / B+C-ээс өөр) */
   warnings: string[];
+  /**
+   * Ээлж солилцоо: БАЙГАА ажилтны ээлжийн код файлд DB-ээс өөр (DB null бол old = null гэж жагсаана) — хэрэглэгч
+   * мөр бүрээр «солих / хэвээр» сонгоно (`ImportCommitRequest.shift_code_choices`). Автоматаар хэзээ ч солихгүй
+   * (хэрэглэгчийн шийдвэр 2026-12-09). Үргэлж байна; ирцэд (attendance) хоосон [].
+   * Шинэ ажилтан энд орохгүй (файлын shift_code-оор үүснэ). Танигдаагүй (shift_codes-д байхгүй) код энд орохгүй —
+   * unknown_code зөрчлөөр гарна. Ажилтан бүрт нэг entry.
+   * Хуваарьтай → хуваарьгүй код руу (жнь A → NEW) зөрүү ч ЭНД ОРНО (одоогийн plan.ts зөвхөн анхааруулаад солихгүй
+   * байгааг орлоно) — хэрэглэгч шийднэ, `apply: true` бол бичнэ.
+   * Stays төлөвлөлт (R1/D1, явах өдөр — plan.ts `row.shift_code ?? emp.shift_code`) сонголтоос ҮЛ ХАМААРАН файлын мөрийг
+   * дагана (хүн файлд байгаагаар бодитоор ирж/явна); «хэвээр» = зөвхөн employees.shift_code өөрчлөгдөхгүй.
+   */
+  shift_code_changes: ShiftCodeChange[];
 }
 
-/** POST /api/import/commit — dry-run-ийн мөрүүд + шийдвэр. Нэг db.batch(); imports мөр + change_log (source='import'). */
+/**
+ * Ээлж солилцооны файл дахь ээлжийн кодын зөрүү (нэг ажилтан = нэг entry).
+ * Файлд ажилтан хэд хэдэн мөрөнд гарч, кодууд нь зөрвөл: хамгийн сүүлийн `date`-тэй мөрийн (тэнцвэл хамгийн их
+ * src_row) хоосон биш, танигдсан shift_code-ыг `new` болгоно. Тэр утга DB-тэй тэнцүү бол entry гарахгүй.
+ * (Санаатай өөрчлөлт: одоогийн plan.ts нь firstNonNull — src_row-оор эхний хоосон биш утгыг авдаг.)
+ */
+export interface ShiftCodeChange {
+  employee_id: number;
+  label: string;
+  /** Энэ ажилтны shift_code бүхий файлын мөрүүд (src_row, өсөхөөр) */
+  src_rows: number[];
+  /** DB-ийн одоогийн employees.shift_code */
+  old: string | null;
+  /** Файлын (дээрх дүрмээр сонгосон) утга */
+  new: string;
+}
+
+/**
+ * POST /api/import/commit — dry-run-ийн мөрүүд + шийдвэр. Нэг db.batch(); imports мөр + change_log (source='import').
+ *
+ * Ээлж солилцоо (file_kind='shiftchange') ба shift_code: commit БАЙГАА ажилтны employees.shift_code-ыг зөвхөн
+ * `shift_code_choices`-д `apply: true` гэж сонгосон үед солино (dry-run-ийн ShiftCodeChange.new утгаар) — бусад
+ * өгөгдөл/change_log-той НЭГ db.batch()-д, change_log action='employee.update', field='shift_code'.
+ * Импортоор ШИНЭЭР үүсэх ажилтан файлын shift_code-ыг шууд авна (сонголт хэрэггүй).
+ *
+ * Ирц (file_kind='attendance'): ОДООГИЙН Worker-ийн байдлаар (diffAttendance) байгаа ажилтны shift_code-ыг файлын
+ * хоосон биш утгаар автоматаар солино (employee.update) — энэ шийдвэр зөвхөн ээлж солилцоонд хамаарна;
+ * ирцийн импортод `shift_code_choices` илгээхгүй (илгээвэл 400 validation).
+ */
 export interface ImportCommitRequest extends WriteMeta, ImportDryRunRequest {
   resolutions: ImportResolution[];
+  /**
+   * Ээлж солилцоо: ажилтан бүрийн «солих / хэвээр» сонголт. `apply: true` = солих; false эсвэл байхгүй = хэвээр.
+   * Commit-ийн үед дахин тооцсон shift_code_changes-д байхгүй employee_id (эсвэл давхардсан employee_id) → 400 validation
+   * (ApiErrorCode 'validation'). Сонголт өгөөгүй ажилтны shift_code хөндөгдөхгүй.
+   */
+  shift_code_choices?: Array<{ employee_id: number; apply: boolean }>;
 }
 export interface ImportCommitResponse {
   ok: true;
@@ -521,15 +593,47 @@ export interface ImportCommitResponse {
   added: number;
   changed: number;
   skipped: number;
-  /** Ээлж солилцоо: өмнөх импортоос сунгагдсан, одоо явах/OVERTIME-д байхгүй ажилтнууд (шийдвэр асуух) */
-  pending_overtime_decisions: Array<{ employee_id: number; label: string; since: IsoDate }>;
+  /**
+   * Энэ commit-оор shift_code нь өөрчлөгдсөн БАЙГАА ажилтны тоо (шинэ ажилтан тоологдохгүй).
+   * Ээлж солилцоо: `apply: true` сонгосон тоо. Ирц: одоогийн автомат шинэчлэлийн тоо.
+   */
+  shift_codes_changed: number;
+  /**
+   * Ээлж солилцоо: өмнөх импортоос сунгагдсан, одоо явах/OVERTIME-д байхгүй ажилтнууд (шийдвэр асуух).
+   * `since` = тухайн ажилтны хамгийн сүүлийн shift_changes kind='overtime' мөрийн огноо (сунгасан өдөр).
+   * `leave_date_default` = «буух» шийдвэрийн D1 өдөр — UI урьдчилан бөглөнө; сервер `date`-гүй үед яг энэ утгыг
+   * ашиглана (`OvertimeDecisionsRequest.decisions[].date`-ийн default дүрэм). PRD §2.9: Лхагва R үргэлжилж, D1 = Пүрэв.
+   * Хуучин Worker илгээхгүй байж болно (optional).
+   */
+  pending_overtime_decisions: Array<{ employee_id: number; label: string; since: IsoDate; leave_date_default?: IsoDate }>;
   /** Ээлж солилцоо: жолоочийн тоо асуух эсэх */
   ask_drivers: boolean;
 }
 
-/** POST /api/import/overtime-decisions — дахин сунгах / буух */
+/**
+ * POST /api/import/overtime-decisions — дахин сунгах / буух. Шийдвэрийн өдөр = ubToday(); ажилтан өнөөдөр эсвэл
+ * өчигдөр кемпт (R, R1–R3) байх ёстой, эс бөгөөс бүх хүсэлт 400 validation.
+ */
 export interface OvertimeDecisionsRequest extends WriteMeta {
-  decisions: Array<{ employee_id: number; decision: 'extend' | 'leave'; until?: IsoDate }>;
+  decisions: Array<{
+    employee_id: number;
+    decision: 'extend' | 'leave';
+    /** Зөвхөн 'extend': сунгалтын сүүлийн өдөр. today ≤ until ≤ today+35 (MAX_EXTEND_DAYS), эс бөгөөс 400. */
+    until?: IsoDate;
+    /**
+     * Зөвхөн 'leave': D1 өдөр (явах өдөр; R өмнөх өдөр хүртэл үргэлжилнэ). 'extend'-тэй хамт → 400 validation.
+     * Default (байхгүй бол) = `pending_overtime_decisions[].leave_date_default`-тэй ЯГ ижил дүрэм: шийдвэрийг асуусан
+     * ShiftChange импорт (= `since`-ээс хойших, буцаагдаагүй хамгийн сүүлийн shift_change импорт) дахь төлөвлөсөн D1:
+     *   1) тэр импортын shift_changes kind='out' мөрүүдээс ажилтны employees.shift_code-тэй ижил shift_code-той мөрүүдийн MIN(date);
+     *   2) байхгүй бол тэр импортын аливаа kind='out' мөрийн MIN(date);
+     *   3) байхгүй бол хуучин дүрэм overtimeLeaveDay(stays, today) (өнөөдрөөс хойш төлөвлөсөн анхны D, үгүй бол маргааш).
+     * (Одоогийн Worker үргэлж 3)-ыг хэрэглэдэг.)
+     * Шалгалт: since < date ≤ today+35 (сунгасан өдрөөс хойш; өнгөрсөн өдөр байж болно — ээлж солих өдөр өнгөрсний
+     * дараа шийдвэр гаргах); эс бөгөөс 400 validation. date-ээс хойших R-ийг хасна (гараар зассан өдрийг дарахгүй),
+     * shift_changes kind='out' мөр нь энэ date-тэй бичигдэнэ.
+     */
+    date?: IsoDate;
+  }>;
 }
 // Хариу: WriteResult
 

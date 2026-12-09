@@ -69,3 +69,7 @@ yarn-error.log*
 
 # Cloudflare
 .wrangler/
+
+# Wrangler local secrets
+.dev.vars*
+!.dev.vars.example

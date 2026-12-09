@@ -37,6 +37,14 @@ npm run worker:dev      # http://localhost:8787 (API + dist/)
 
 ## Байршуулалт
 
+### GitHub-аас автомат deploy (Workers Builds) — 2026-12-09 сонгосон арга
+Remote D1 `camp-room-app` (APAC) үүссэн, id `worker/wrangler.toml`-д. `web` салбарт push хийх бүрт Cloudflare build хийж, migration ажиллуулж, deploy хийнэ.
+Dashboard → Workers & Pages → Create → Import a repository → `Moogii5596/camp-room-app`:
+- Worker нэр: `camp-room-app` · Production branch: `web` · Root directory: `/worker`
+- Build command: `cd .. && npm ci && npm run cf:build`
+- Deploy command: `cd .. && npm run cf:deploy`
+Дараа нь Settings → Variables and Secrets: `AUTH_HASH`, `SESSION_SECRET`, `TURNSTILE_SECRET` (Secret төрлөөр). Доорх 4, 6–7-р алхам хэвээр (Turnstile, secret-ийн утга, домэйн). 1–3, 5-р алхам нь гараар deploy хийх үед л.
+
 Бүх алхмыг **хэрэглэгч өөрөө** хийнэ. ⚠ = эрсдэлтэй үйлдэл (AGENTS §4) — агент хийхгүй, хэрэглэгч шийдэж хийнэ. Нууц утгыг (нууц үг, secret) чат, баримт, commit-д бичихгүй.
 Хавтас: төслийн үндэс (`E:\MoogiiDev\camp-room-app`). wrangler 4.164.
 

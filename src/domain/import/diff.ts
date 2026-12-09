@@ -28,7 +28,8 @@ import { empCodeKey, nameKey } from './normalize';
 
 export const IMPORT_STAY_SOURCE = 'импорт' as const;
 
-export type DiffEmployee = Pick<EmployeeRow, 'id' | 'emp_code' | 'raw_id' | 'surname' | 'name' | 'job_position' | 'shift_code'>;
+export type DiffEmployee = Pick<EmployeeRow, 'id' | 'emp_code' | 'raw_id' | 'surname' | 'name' | 'job_position' | 'shift_code'> &
+  Partial<Pick<EmployeeRow, 'active'>>;
 export type DiffStay = Pick<StayRow, 'employee_id' | 'date' | 'room_no' | 'raw_room' | 'code' | 'source' | 'planned'>;
 
 /** Нэг өдрийн утга (change_log-ийн StayLogValue-тэй ижил хэлбэр) */
@@ -66,7 +67,7 @@ export interface NewEmployeePlan {
   employee: NewEmployee;
 }
 
-export type PatchField = 'emp_code' | 'raw_id' | 'surname' | 'name' | 'job_position' | 'shift_code';
+export type PatchField = 'emp_code' | 'raw_id' | 'surname' | 'name' | 'job_position' | 'shift_code' | 'active';
 export interface EmployeePatchPlan {
   employee_id: number;
   src_row: number;
@@ -318,10 +319,12 @@ export function diffAttendance(input: DiffAttendanceInput): DiffAttendanceResult
       }
     } else if (emp) {
       const fields: EmployeePatchPlan['fields'] = [];
-      const set = (field: PatchField, v: string | null | undefined) => {
+      const set = (field: Exclude<PatchField, 'active'>, v: string | null | undefined) => {
         if (v == null || v === '' || v === emp[field]) return;
         fields.push({ field, old: emp[field] ?? null, new: v });
       };
+      // Идэвхгүй (жнь буцаасан импортоор) ажилтан файлд дахин ирвэл идэвхжүүлнэ
+      if (emp.active === 0) fields.push({ field: 'active', old: '0', new: '1' });
       // Нэр: зөвхөн үсгээр ялгаатай бол (эсвэл хэрэглэгч choose_employee-ээр баталсан) шинэчилнэ
       if (letterNameKey(emp.surname, emp.name) !== letterNameKey(row.surname, row.name)) {
         set('surname', row.surname);

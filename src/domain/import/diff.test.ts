@@ -126,6 +126,13 @@ describe('diffAttendance — дүрмүүд', () => {
     expect(ow.plan.stay_writes[0].writes.map((w) => [w.date, w.overwrite_manual ?? false])).toEqual([['2026-11-01', true], ['2026-11-02', false]]);
   });
 
+  it('идэвхгүй ажилтан (буцаасан импорт) файлд ирвэл active → 1', () => {
+    const r = diffAttendance(base({ employees: [emp({ active: 0 })], rows: [row({})] }));
+    expect(r.diff[0].status).toBe('өөрчлөгдсөн');
+    expect(r.plan.employee_patches[0].fields).toEqual([{ field: 'active', old: '0', new: '1' }]);
+    expect(diffAttendance(base({ employees: [emp({ active: 1 })], rows: [row({})] })).diff[0].status).toBe('өөрчлөлтгүй');
+  });
+
   it('файлд хоосон өдөр: импорт/автоматыг устгана, ээлж солилцоог үлдээнэ; гараар → зөрчил', () => {
     const input = base({
       employees: [emp({})],

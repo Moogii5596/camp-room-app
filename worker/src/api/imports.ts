@@ -344,19 +344,27 @@ async function runShiftChange(db: D1Database, req: ParsedRequest, res: ImportRes
   });
 
   // Давтан импорт: (ажилтан, огноо, төрөл) shift_changes-д байгаа бол дахин оруулахгүй
+  // Идэвхгүй ажилтан файлд ирвэл идэвхжүүлнэ (буцаасан импортыг дахин оруулах г.м.)
+  const empActive = new Map(common.employees.map((e) => [e.id, e.active]));
+  const reactivate = new Map<number, number>();
+  for (const x of [...plan.events, ...plan.stay_ops]) {
+    if (x.employee_id !== null && empActive.get(x.employee_id) === 0 && !reactivate.has(x.employee_id)) reactivate.set(x.employee_id, x.src_row);
+  }
   const existingEv = new Set((extra[2].results as Array<{ employee_id: number; date: string; kind: string }>).map((e) => `${e.employee_id}|${e.date}|${e.kind}`));
   plan.events = plan.events.filter((e) => e.employee_id === null || !existingEv.has(`${e.employee_id}|${e.date}|${e.kind}`));
 
   // Бичигдэх мөрүүдээр төлөв, тоо
   const added = new Set(plan.new_employees.flatMap((n) => n.src_rows));
-  const changed = new Set([...plan.stay_ops, ...plan.employee_patches, ...plan.events].map((x) => x.src_row).filter((r) => !added.has(r)));
+  const changed = new Set(
+    [...plan.stay_ops, ...plan.employee_patches, ...plan.events].map((x) => x.src_row).concat([...reactivate.values()]).filter((r) => !added.has(r)),
+  );
   for (const d of plan.diff) {
     if (d.status === 'өөрчлөлтгүй' && changed.has(d.src_row)) d.status = 'өөрчлөгдсөн';
     else if (d.status === 'өөрчлөгдсөн' && !changed.has(d.src_row)) d.status = 'өөрчлөлтгүй';
   }
   const count = (st: string) => plan.diff.filter((d) => d.status === st).length;
   plan.summary = { ...plan.summary, added: count('шинэ'), changed: count('өөрчлөгдсөн'), unchanged: count('өөрчлөлтгүй'), conflicts: count('зөрчилтэй') };
-  return { common, plan, new_rooms, skipped: req.shiftchange.length - rows.length, written: { added: added.size, changed: changed.size } };
+  return { common, plan, new_rooms, skipped: req.shiftchange.length - rows.length, written: { added: added.size, changed: changed.size }, reactivate };
 }
 
 // ───────── Commit-ийн туслах ─────────
@@ -520,7 +528,7 @@ const summaryJson = (req: ParsedRequest, s: object, stay_writes: number) => ({
 });
 
 async function commitShiftChange(db: D1Database, req: ParsedRequest, res: ImportResolution[], device: string): Promise<ImportCommitResponse> {
-  const { common, plan, new_rooms, skipped, written } = await runShiftChange(db, req, res, true);
+  const { common, plan, new_rooms, skipped, written, reactivate } = await runShiftChange(db, req, res, true);
   const blocking = plan.conflicts.filter((c) => SC_BLOCKING.has(c.kind)).map(toApiConflict);
   if (blocking.length) refuse(blocking);
   const import_id = common.ids.imports;
@@ -550,7 +558,7 @@ async function commitShiftChange(db: D1Database, req: ParsedRequest, res: Import
         old: (p.old as Record<string, string | null>)[field] ?? null,
         new: (v as string | null) ?? null,
       })),
-    ),
+    ).concat([...reactivate.keys()].map((employee_id) => ({ employee_id, field: 'active', old: '0', new: '1' }))),
   );
   const idOf = (r: { employee_id: number | null; new_key: string | null }) => r.employee_id ?? keyToId.get(r.new_key!)!;
 

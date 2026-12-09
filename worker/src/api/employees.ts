@@ -87,6 +87,28 @@ export function searchRank(e: Pick<EmployeeRow, 'emp_code'>, s: ParsedSearch): n
   return 2;
 }
 
+// ── Шүүлтүүр (цэвэр): room_no / no_room / no_id / no_shift (PRD §2.4). undefined = шүүхгүй, false = эсрэгээр. ──
+
+export interface EmployeeFilters {
+  room_no?: string;
+  no_room?: boolean;
+  no_id?: boolean;
+  no_shift?: boolean;
+}
+
+const isNull = (v: string | null | undefined) => v === null || v === undefined || v === '';
+
+export function matchesFilters(
+  e: Pick<EmployeeRow, 'emp_code' | 'shift_code'> & { current_room_no: string | null },
+  f: EmployeeFilters,
+): boolean {
+  if (f.room_no && e.current_room_no !== f.room_no) return false;
+  if (f.no_room !== undefined && isNull(e.current_room_no) !== f.no_room) return false;
+  if (f.no_id !== undefined && isNull(e.emp_code) !== f.no_id) return false;
+  if (f.no_shift !== undefined && isNull(e.shift_code) !== f.no_shift) return false;
+  return true;
+}
+
 // ── Олон мөр буулгаж олох (цэвэр) ──
 
 export type LookupMatch<T> = { kind: 'found'; employee: T } | { kind: 'not_found' } | { kind: 'ambiguous'; candidates: T[] };
@@ -135,6 +157,12 @@ async function listEmployees(db: D1Database, sp: URLSearchParams): Promise<ListE
   const room = q.str(sp, 'room_no');
   const shift = normalizeShiftCode(q.str(sp, 'shift_code'));
   const active = q.bool(sp, 'active');
+  const filters: EmployeeFilters = {
+    room_no: room,
+    no_room: q.bool(sp, 'no_room'),
+    no_id: q.bool(sp, 'no_id'),
+    no_shift: q.bool(sp, 'no_shift'),
+  };
   const limit = q.int(sp, 'limit', 1, 200) ?? 50;
   const cursor = q.str(sp, 'cursor');
   const offset = cursor ? reqInt(cursor, 'cursor', 0) : 0;
@@ -147,7 +175,7 @@ async function listEmployees(db: D1Database, sp: URLSearchParams): Promise<ListE
     active === undefined ? null : active ? 1 : 0,
   );
   const hits = list
-    .filter((e) => (room ? e.current_room_no === room : true) && matchesSearch(e, search))
+    .filter((e) => matchesFilters(e, filters) && matchesSearch(e, search))
     .map((e) => ({ e, r: searchRank(e, search) }))
     .sort(
       (a, b) =>

@@ -43,6 +43,7 @@ import type {
 import type { ImportRow, NewEmployee, ShiftCodeRow, ShiftScheduleRow } from '../../../src/domain/types/db';
 import { ConflictError, deviceOf, invalid, reqMonth, reqString } from './http';
 import type { RouteDef } from './router';
+import { withLeaveDefaults } from './shiftchange';
 import { chunkJson, stayLogValue, Tx, type StayWrite } from './write';
 
 const MAX_ROWS = 5000;
@@ -653,7 +654,8 @@ async function commitShiftChange(
     changed: summary.changed,
     skipped,
     shift_codes_changed: shiftCodeApply.length,
-    pending_overtime_decisions: plan.pending_overtime_decisions,
+    // leave_date_default: бичсэний дараа overtime-decisions-ийн default-той ижил query-гээр (A04-4)
+    pending_overtime_decisions: await withLeaveDefaults(db, plan.pending_overtime_decisions),
     ask_drivers: plan.ask_drivers,
   };
 }

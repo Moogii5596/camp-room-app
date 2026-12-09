@@ -34,6 +34,8 @@ export interface OvertimeDecisionInput {
    * шийдвэр өрөөг арчихгүй (shiftchange/plan.ts-ийн `row.room_no ?? undefined`-тэй ижил). Өрөөний дугаар өгвөл тэр өрөөнд.
    */
   room_no?: string | null;
+  /** leave: шийдвэрийн өдөр (ubToday). date > today+1 бол today+1..date-1-д R бөглөнө (завсаргүй). */
+  today?: IsoDate;
   /** Гараар зассан өдрийг ч дарах */
   force?: boolean;
 }
@@ -44,6 +46,9 @@ export function planOvertimeDecision(stays: readonly DayStay[], input: OvertimeD
   const { date, source, force } = input;
   const room_no = input.room_no ?? undefined;
   if (input.decision === 'leave') {
+    // D1 нь шийдвэрийн өдрийн маргаашаас хойш бол завсарт R (автомат; гараар зассан өдрийг дарахгүй, төлөвлөсөн D1 → R)
+    if (input.today && date > addDays(input.today, 1))
+      planner.extend({ from: addDays(input.today, 1), until: addDays(date, -1), source: AUTO, room_no, force });
     planner.depart({ date, code: 'D1', source, room_no, force });
     return planner.result();
   }

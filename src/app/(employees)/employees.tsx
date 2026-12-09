@@ -6,7 +6,7 @@
 import { useState } from 'react';
 import { FlatList, ScrollView, StyleSheet, View } from 'react-native';
 
-import { api, useApi, useDevice, useSettings } from '@/api';
+import { apiWrite, useApi, useDevice, useSettings } from '@/api';
 import { AsyncView, useWrite } from '@/components/feedback';
 import { EMPTY_EMPLOYEE_FORM, EmployeeFormFields, formValues, type EmployeeForm } from '@/components/employees/employee-form';
 import { EmployeeRow } from '@/components/employees/employee-row';
@@ -78,7 +78,7 @@ export default function EmployeesScreen() {
   const save = async () => {
     if (!form.name.trim()) return setFormError('Нэр заавал.');
     setFormError(null);
-    const res = await run(() => api('POST /api/employees', { body: { device, ...formValues(form) } }), { success: 'Шинэ ажилтан бүртгэгдлээ' });
+    const res = await run(() => apiWrite('POST /api/employees', { body: { device, ...formValues(form) } }), { success: 'Шинэ ажилтан бүртгэгдлээ' });
     if (res) {
       setAdding(false);
       setForm(EMPTY_EMPLOYEE_FORM);

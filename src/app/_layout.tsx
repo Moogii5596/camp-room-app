@@ -4,14 +4,23 @@
  */
 import { Ionicons } from '@expo/vector-icons';
 import { Tabs } from 'expo-router';
+import { useEffect, useRef } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import { API_MOCK, AuthProvider, useAuth } from '@/api';
+import { API_MOCK, AuthProvider, api, getDevice, useAuth } from '@/api';
 import { LoginScreen } from '@/components/auth/login-screen';
 import { ConfirmProvider, LoadingState, ToastProvider } from '@/components/feedback';
+import { SyncBar } from '@/components/sync/sync-bar';
 import { ThemedText } from '@/components/themed-text';
 import { useTheme } from '@/hooks/use-theme';
+import { initInstallPrompt } from '@/offline/install';
+import { initOffline, resumeAfterLogin } from '@/offline/offline-client';
+
+// A08-2: офлайн кэш + засварын дараалал (IndexedDB), синк `/api/sync`-ээр (api() → 401 бол нэвтрэх дэлгэц)
+initOffline({ getDevice, transport: (body) => api('POST /api/sync', { body }) });
+// A08-1: Chrome/Edge-ийн «Апп суулгах» үйл явдлыг эрт барина (InstallGuide «Бусад»-д)
+initInstallPrompt();
 
 type IconName = React.ComponentProps<typeof Ionicons>['name'];
 const icon =
@@ -39,6 +48,12 @@ function AppTabs() {
 
 function Gate() {
   const { status } = useAuth();
+  // Гарсан/401-ийн дараа дахин нэвтэрвэл зогссон дарааллыг үргэлжлүүлнэ
+  const prev = useRef(status);
+  useEffect(() => {
+    if (prev.current === 'signed_out' && status === 'signed_in') void resumeAfterLogin();
+    prev.current = status;
+  }, [status]);
   if (status === 'loading') return <LoadingState label="Нэвтрэлтийг шалгаж байна…" />;
   if (status === 'signed_out') return <LoginScreen />;
   return <AppTabs />;
@@ -64,6 +79,7 @@ export default function RootLayout() {
         <ToastProvider>
           <ConfirmProvider>
             <AuthProvider>
+              <SyncBar />
               <Gate />
             </AuthProvider>
           </ConfirmProvider>

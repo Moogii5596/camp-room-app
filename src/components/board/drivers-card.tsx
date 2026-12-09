@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
-import { api, useDevice } from '@/api';
+import { api, useDevice, useOnline } from '@/api';
 import { useWrite } from '@/components/feedback';
 import { ThemedText } from '@/components/themed-text';
 import { Button } from '@/components/ui/button';
@@ -17,6 +17,8 @@ export function DriversEditor({ date, drivers, onSaved }: { date: string; driver
   const t = useTheme();
   const device = useDevice();
   const { run, busy } = useWrite();
+  // Импорт (жолоочийн тоо) = зөвхөн онлайн (PRD §6 #14) — офлайнд товч идэвхгүй
+  const online = useOnline();
   const [editing, setEditing] = useState(false);
   const initial = () => Object.fromEntries(drivers.map((d) => [d.driver_type.id, d.count])) as Record<number, number>;
   const [counts, setCounts] = useState<Record<number, number>>(initial);
@@ -95,7 +97,7 @@ export function DriversEditor({ date, drivers, onSaved }: { date: string; driver
         {editing ? (
           <>
             <Button small variant="secondary" title="Болих" onPress={() => (setCounts(initial()), setEditing(false))} disabled={busy} />
-            <Button small title="Хадгалах" onPress={save} loading={busy} disabled={!changed} />
+            <Button small title={online ? 'Хадгалах' : 'Сүлжээгүй'} onPress={save} loading={busy} disabled={!changed || !online} />
           </>
         ) : (
           <Button small variant="secondary" title="Тоо засах" onPress={() => setEditing(true)} />

@@ -3,13 +3,17 @@
  * харуулж «Миний утгаар дарах / Болих» (PRD §6.1), 422 over_capacity → «Нэмэлт ор» асуух.
  *
  *   const { run, busy } = useWrite();
- *   const res = await run((o) => api('POST /api/stays/room-move', { body: { ...b, force: o.force, allow_over_capacity: o.allowOverCapacity } }),
+ *   const res = await run((o) => apiWrite('POST /api/stays/room-move', { body: { ...b, force: o.force, allow_over_capacity: o.allowOverCapacity } }),
  *                         { success: 'Өрөө солигдлоо' });
  *   if (res) …   // undefined = болиулсан эсвэл алдаа
+ *
+ * Офлайн (A08-2): дараалалд орох 6 замыг `apiWrite`-аар дуудна → сүлжээгүй бол `{ queued: true }` буцаж,
+ * toast «Дараалалд хадгаллаа». Дуудагч үүнийг амжилт гэж үзнэ (`isQueued(res)` — серверийн хариу байхгүй).
  */
 import { useCallback, useState } from 'react';
 
 import { ApiError, ConflictError, errorMessage } from '@/api/errors';
+import { isQueued } from '@/api/write';
 
 import { useConfirm } from './confirm';
 import { useToast } from './toast';
@@ -32,7 +36,8 @@ export function useWrite() {
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
             const res = await fn(o);
-            if (msgs.success) toast.success(msgs.success);
+            if (isQueued(res)) toast.show('Дараалалд хадгаллаа', 'info');
+            else if (msgs.success) toast.success(msgs.success);
             return res;
           } catch (e) {
             if (e instanceof ConflictError && !o.force) {

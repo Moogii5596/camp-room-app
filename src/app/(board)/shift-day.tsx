@@ -7,7 +7,7 @@ import { router, type Href } from 'expo-router';
 import { useState } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 
-import { api, useApi, useDevice, useSettings } from '@/api';
+import { api, useApi, useDevice, useOnline, useSettings } from '@/api';
 import { DriversEditor } from '@/components/board/drivers-card';
 import { EmployeeRow, Section } from '@/components/board/shift-day-parts';
 import { SuggestSheet } from '@/components/board/suggest-sheet';
@@ -41,6 +41,8 @@ export default function ShiftDayScreen() {
   const device = useDevice();
   const confirm = useConfirm();
   const { run } = useWrite();
+  // Сунгалтын шийдвэр = импортын зам (зөвхөн онлайн, PRD §6 #14)
+  const online = useOnline();
   const { settings } = useSettings();
   const [picked, setPicked] = useState<string | null>(null);
   const [deciding, setDeciding] = useState<number | null>(null);
@@ -154,8 +156,8 @@ export default function ShiftDayScreen() {
                       onPress={() => openEmployee(e.id)}
                       right={
                         <View style={styles.actions}>
-                          <Button small variant="secondary" title="Сунгах" onPress={() => decide(e, 'extend')} disabled={deciding !== null} loading={deciding === e.id} />
-                          <Button small variant="danger" title="Буух" onPress={() => decide(e, 'leave')} disabled={deciding !== null} />
+                          <Button small variant="secondary" title="Сунгах" onPress={() => decide(e, 'extend')} disabled={deciding !== null || !online} loading={deciding === e.id} />
+                          <Button small variant="danger" title="Буух" onPress={() => decide(e, 'leave')} disabled={deciding !== null || !online} />
                         </View>
                       }
                     />

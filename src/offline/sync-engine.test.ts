@@ -304,6 +304,47 @@ describe('SyncEngine', () => {
     expect(r).toMatchObject({ stale: true, pending: true });
     expect(r.data.stays[0]).toMatchObject({ code: 'D1', room_no: '101' });
   });
+  it('бөөн ирэлт: зарим ажилтан дүүрсэн өрөөгөөр унавал (sync ok) rejected асуудал → «Миний утгаар» = зөвхөн тэд + нэмэлт ор', async () => {
+    const sent: SyncRequest[] = [];
+    const e = new SyncEngine({
+      storage,
+      getDevice: () => 'Утас-1',
+      isOnline: () => online,
+      uuid: () => `op-${++uuidN}`,
+      transport: async (req) => {
+        sent.push(JSON.parse(JSON.stringify(req)));
+        return {
+          results: req.ops.map((op) => ({
+            op_id: op.op_id,
+            status: 'ok' as const,
+            result: {
+              ok: true,
+              change_ids: [1],
+              updated_at: `2026-12-09T00:00:0${sent.length}.000Z`,
+              results: [
+                { employee_id: 1, ok: true },
+                { employee_id: 2, ok: false, reason: 'over_capacity' },
+              ],
+              warnings: [],
+            } as unknown as SyncOpResult['result'],
+          })),
+        };
+      },
+    });
+    await e.enqueue({
+      route: 'POST /api/stays/arrivals',
+      params: undefined,
+      body: { date: '2026-12-10', code: 'R1', employees: [{ employee_id: 1 }, { employee_id: 2 }] },
+    } as unknown as EnqueueInput);
+    await e.flush();
+    const [issue] = e.getSyncState().conflicts;
+    expect(e.getSyncState().pendingCount).toBe(0);
+    expect(issue).toMatchObject({ kind: 'rejected', error: { code: 'over_capacity' } });
+    expect((issue.op.body as { employees: unknown[] }).employees).toEqual([{ employee_id: 2 }]);
+    await e.resolveConflict(issue.id, 'retry_mine', { body: { allow_over_capacity: true } });
+    await e.flush();
+    expect(sent[1].ops[0].body).toMatchObject({ allow_over_capacity: true, employees: [{ employee_id: 2 }] });
+  });
 });
 
 describe('гарах үеийн цэвэрлэгээ (A09-3 S8)', () => {

@@ -7,6 +7,7 @@
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import type { ApiState } from '@/api/use-api';
+import { ubDateTime } from '@/components/format';
 import { ThemedText } from '@/components/themed-text';
 import { Button } from '@/components/ui/button';
 import { Spacing } from '@/constants/theme';
@@ -51,6 +52,29 @@ export function EmptyState({ title, hint, action }: { title: string; hint?: stri
   );
 }
 
+/**
+ * Офлайн кэшийн тэмдэг (A08-2): «Сүлжээгүй — HH:mm-ийн дата» (УБ цаг) ба илгээгээгүй засвартай бол «Илгээгээгүй засвартай».
+ * `AsyncView` автоматаар харуулна; AsyncView-гүй дэлгэцэд `<StaleNotice state={x} />`.
+ */
+export function StaleNotice({ state }: { state: Pick<ApiState<unknown>, 'stale' | 'cachedAt' | 'pending'> }) {
+  const t = useTheme();
+  if (!state.stale && !state.pending) return null;
+  const at = state.cachedAt ? ubDateTime(state.cachedAt) : null;
+  const today = ubDateTime(new Date().toISOString()).slice(0, 10);
+  const when = at ? (at.slice(0, 10) === today ? at.slice(11) : `${at.slice(5, 10).replace('-', '/')} ${at.slice(11)}`) : null;
+  const parts = [state.stale ? `Сүлжээгүй — ${when ? `${when}-ийн` : 'хадгалсан'} дата` : null, state.pending ? 'Илгээгээгүй засвартай' : null].filter(Boolean);
+  return (
+    <View
+      accessibilityRole="text"
+      testID="stale-notice"
+      style={[styles.notice, { borderColor: state.stale ? t.warning : t.tint, backgroundColor: t.backgroundElement }]}>
+      <ThemedText type="small" themeColor={state.stale ? 'warning' : 'textSecondary'}>
+        {parts.join(' · ')}
+      </ThemedText>
+    </View>
+  );
+}
+
 export function AsyncView<T>({
   state,
   isEmpty,
@@ -67,11 +91,23 @@ export function AsyncView<T>({
   // Өмнөх дата байвал дахин татах үед хадгална (анивчихгүй); анх л бүтэн ачаалал
   if (state.error && !state.loading) return <ErrorState message={state.error} onRetry={state.reload} />;
   if (state.data === undefined) return state.loading ? <LoadingState label={loadingLabel} /> : null;
-  if (isEmpty?.(state.data) && !state.loading) return <EmptyState title={empty?.title ?? 'Мэдээлэл алга'} hint={empty?.hint} action={empty?.action} />;
-  return <>{children(state.data)}</>;
+  if (isEmpty?.(state.data) && !state.loading)
+    return (
+      <>
+        <StaleNotice state={state} />
+        <EmptyState title={empty?.title ?? 'Мэдээлэл алга'} hint={empty?.hint} action={empty?.action} />
+      </>
+    );
+  return (
+    <>
+      <StaleNotice state={state} />
+      {children(state.data)}
+    </>
+  );
 }
 
 const styles = StyleSheet.create({
   center: { flex: 1, minHeight: 200, alignItems: 'center', justifyContent: 'center', gap: Spacing.three - 4, padding: Spacing.four },
   text: { textAlign: 'center' },
+  notice: { alignSelf: 'flex-start', borderWidth: 1, borderRadius: 8, paddingHorizontal: Spacing.two, paddingVertical: 2 },
 });

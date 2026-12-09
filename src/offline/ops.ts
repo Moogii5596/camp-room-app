@@ -219,3 +219,41 @@ export function hasOpFor(employeeId: number, ops: readonly SyncOp[]): boolean {
     }
   });
 }
+
+const MOVEMENT_REASON: Record<string, string> = {
+  over_capacity: 'өрөө дүүрсэн',
+  not_found: 'олдсонгүй',
+  validation: 'буруу өгөгдөл',
+  conflict: 'зөрчил',
+};
+
+/**
+ * Бөөн ирэлт/явалт: сервер 200 (sync status 'ok' эсвэл хэсэгчилсэн 'conflict') буцаасан ч зарим ажилтан зөрчлөөс бусад
+ * шалтгаанаар (дүүрсэн өрөө, олдсонгүй, буруу) бүртгэгдээгүй байж болно. Офлайнд хэрэглэгч үр дүнг харахгүй тул
+ * UI-д «rejected» асуудал болгоно: op-ийг зөвхөн унасан ажилтнаар нарийсгана («Дахин илгээх» = зөвхөн тэд).
+ */
+export function movementFailures(
+  op: SyncOp,
+  result: unknown,
+): { op: SyncOp; error: { code: string; message: string; details?: Record<string, unknown> } } | null {
+  if (op.route !== 'POST /api/stays/arrivals' && op.route !== 'POST /api/stays/departures') return null;
+  const list = (result as { results?: Array<{ employee_id: number; ok: boolean; reason?: string }> } | undefined)?.results;
+  if (!Array.isArray(list)) return null;
+  const failed = list.filter((r) => !r.ok && r.reason !== 'conflict');
+  if (!failed.length) return null;
+  const ids = new Set(failed.map((r) => r.employee_id));
+  const employees = op.body.employees.filter((e) => ids.has(e.employee_id));
+  if (!employees.length) return null;
+  const counts = new Map<string, number>();
+  for (const r of failed) counts.set(r.reason ?? 'validation', (counts.get(r.reason ?? 'validation') ?? 0) + 1);
+  const why = [...counts].map(([k, n]) => `${MOVEMENT_REASON[k] ?? k} ${n}`).join(', ');
+  const allOver = counts.size === 1 && counts.has('over_capacity');
+  return {
+    op: { ...op, body: { ...op.body, employees } } as SyncOp,
+    error: {
+      code: allOver ? 'over_capacity' : 'partial',
+      message: `${failed.length} ажилтан бүртгэгдсэнгүй (${why}).`,
+      details: { failed: failed.map((r) => ({ employee_id: r.employee_id, reason: r.reason ?? null })) },
+    },
+  };
+}

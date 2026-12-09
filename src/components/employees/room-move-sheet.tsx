@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
-import { api, useApi, useDevice } from '@/api';
+import { apiWrite, isQueued, useApi, useDevice, type QueuedWrite } from '@/api';
 import { useToast, useWrite } from '@/components/feedback';
 import { DateBar } from '@/components/date-bar';
 import { employeeLabel, ubToday } from '@/components/format';
@@ -30,7 +30,7 @@ export function RoomMoveSheet({
   date?: string;
   title?: string;
   onClose: () => void;
-  onDone: (res: RoomMoveResponse) => void;
+  onDone: (res: RoomMoveResponse | QueuedWrite) => void;
   /** Клиентийн харсан хамгийн сүүлийн stays updated_at (Worker from_date-аас хойших stays-тай тулгана) */
   seenAt?: string | null;
 }) {
@@ -59,7 +59,7 @@ export function RoomMoveSheet({
     setErr(null);
     const res = await run(
       (o) =>
-        api('POST /api/stays/room-move', {
+        apiWrite('POST /api/stays/room-move', {
           body: {
             device,
             employee_id: employee.id,
@@ -73,7 +73,7 @@ export function RoomMoveSheet({
       { success: `${r} өрөөнд шилжүүллээ (${date}-аас)` },
     );
     if (res) {
-      if (res.warning) toast.warning(`${res.warning.room_no} өрөө хэтэрсэн: ${res.warning.occupied}/${res.warning.capacity}`);
+      if (!isQueued(res) && res.warning) toast.warning(`${res.warning.room_no} өрөө хэтэрсэн: ${res.warning.occupied}/${res.warning.capacity}`);
       onDone(res);
     }
   };

@@ -47,20 +47,25 @@ export interface TxMeta {
 /** JSON багцын нэг параметрийн дээд хэмжээ (D1: утга ≤2 MB) */
 const JSON_CHUNK_BYTES = 1_500_000;
 
-/** Мөрүүдийг JSON-ийн хэмжээгээр хэсэглэнэ. */
+const encoder = new TextEncoder();
+/** UTF-8 байтын урт (кирилл/хятад = 2–3 байт; D1-ийн 2 MB хязгаар байтаар) */
+const utf8Len = (s: string) => encoder.encode(s).length;
+
+/** Мөрүүдийг JSON-ийн хэмжээгээр (UTF-8 байт) хэсэглэнэ. */
 export function chunkJson<T>(rows: readonly T[], maxBytes = JSON_CHUNK_BYTES): string[] {
   const out: string[] = [];
   let cur: string[] = [];
   let size = 2;
   for (const r of rows) {
     const s = JSON.stringify(r);
-    if (cur.length && size + s.length + 1 > maxBytes) {
+    const bytes = utf8Len(s);
+    if (cur.length && size + bytes + 1 > maxBytes) {
       out.push(`[${cur.join(',')}]`);
       cur = [];
       size = 2;
     }
     cur.push(s);
-    size += s.length + 1;
+    size += bytes + 1;
   }
   if (cur.length) out.push(`[${cur.join(',')}]`);
   return out;
@@ -158,7 +163,13 @@ export class Tx {
    * Stays-ийн өөрчлөлтийг бичнэ: upsert / delete (json_each-ээр багцалж) + change_log.
    * logMode 'per_day' = өдөр бүр мөр (app үйлдэл); 'bulk' = ажилтан тутамд нэг мөр (импорт — бичилтийн хязгаар).
    */
-  stays(writes: readonly StayWrite[], logMode: 'per_day' | 'bulk' = 'per_day', action?: string): this {
+  stays(
+    writes: readonly StayWrite[],
+    logMode: 'per_day' | 'bulk' = 'per_day',
+    action?: string,
+    /** true = уншсанаас хойш өөр төхөөрөмж гараар ('гараар') болгосон өдрийг batch дотор ч дарахгүй (автомат/импорт бичилт) */
+    guardManual = false,
+  ): this {
     const real = writes.filter((w) => JSON.stringify(w.before) !== JSON.stringify(w.after));
     if (!real.length) return this;
     const upserts = real.filter((w) => w.after).map((w) => ({ e: w.employee_id, d: w.date, ...w.after! }));
@@ -170,15 +181,19 @@ export class Tx {
                 j.value->>'planned', ?1
          FROM json_each(?2) AS j WHERE 1
          ON CONFLICT (employee_id, date) DO UPDATE SET room_no = excluded.room_no, raw_room = excluded.raw_room,
-           code = excluded.code, source = excluded.source, planned = excluded.planned, updated_at = excluded.updated_at`,
+           code = excluded.code, source = excluded.source, planned = excluded.planned, updated_at = excluded.updated_at
+         WHERE ?3 = 0 OR stays.source <> 'гараар' OR excluded.source = 'гараар'`,
         this.now,
         chunk,
+        guardManual ? 1 : 0,
       );
     }
     for (const chunk of chunkJson(deletes)) {
       this.sql(
-        `DELETE FROM stays WHERE (employee_id, date) IN (SELECT j.value->>'e', j.value->>'d' FROM json_each(?1) AS j)`,
+        `DELETE FROM stays WHERE (employee_id, date) IN (SELECT j.value->>'e', j.value->>'d' FROM json_each(?1) AS j)
+           AND (?2 = 0 OR source <> 'гараар')`,
         chunk,
+        guardManual ? 1 : 0,
       );
     }
     if (logMode === 'per_day') {

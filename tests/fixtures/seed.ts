@@ -103,3 +103,22 @@ export function seedShiftSchedule(): SeedShiftSchedule[] {
     pair_code: r.pair_code == null ? null : String(r.pair_code),
   }));
 }
+
+export interface SeedRoom {
+  room_no: string;
+  block_no: number;
+  room_type: string | null;
+  room_size: number;
+  allowed_shifts: string | null;
+  occupant_kind: string;
+  company: string | null;
+  is_new_hire_room: 0 | 1;
+}
+
+export function seedRooms(): SeedRoom[] {
+  return nonEmpty('rooms', seedRows('rooms')).map((r) => ({
+    room_no: String(r.room_no), block_no: Number(r.block_no), room_type: r.room_type == null ? null : String(r.room_type),
+    room_size: Number(r.room_size), allowed_shifts: r.allowed_shifts == null ? null : String(r.allowed_shifts),
+    occupant_kind: String(r.occupant_kind), company: r.company == null ? null : String(r.company), is_new_hire_room: flag(r.is_new_hire_room),
+  }));
+}

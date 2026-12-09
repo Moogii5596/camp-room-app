@@ -1,3 +1,5 @@
+import { dailySummary, type CodeFlags } from '../../src/domain/rules';
+
 // Plug-in points for work that is not merged yet. The reconcile tests keep `it.todo` placeholders until an
 // implementation is registered here; at that point the todos become real assertions against the same fixtures.
 
@@ -38,7 +40,7 @@ export interface ImportPipeline {
   reset(): Promise<void>;
 }
 
-/** Per-day totals as the A03-2 rules module (src/domain/rules) will expose them. */
+/** Per-day totals from the A03-2 rules module (src/domain/rules). */
 export interface DailyRuleTotals {
   breakfast: number;
   lunch: number;
@@ -52,10 +54,22 @@ export interface DailyRuleTotals {
 export interface RulesAdapter {
   dailyTotals(
     stays: ReadonlyArray<{ date: string; code: string; room_no?: string | null }>,
-    stayCodes: ReadonlyArray<{ code: string; breakfast: number; lunch: number; dinner: number; bed_night: number }>,
+    stayCodes: readonly CodeFlags[],
   ): Record<string, DailyRuleTotals>;
 }
 
-/** Register implementations here once A02-3 / A03-2 are merged (null = not available → tests stay todo). */
+/** Register implementations here once A02-3 is merged (null = not available → tests stay todo). */
 export const importPipeline: ImportPipeline | null = null;
-export const rulesAdapter: RulesAdapter | null = null;
+
+/** A03-2 (merged): src/domain/rules dailySummary over the stays' own date span. Occupancy needs rooms + schedules,
+ *  so it is asserted directly against nightOccupancy in the reconcile test, not through this adapter. */
+export const rulesAdapter: RulesAdapter = {
+  dailyTotals(stays, stayCodes) {
+    if (stays.length === 0) return {};
+    const dates = stays.map((s) => s.date).sort();
+    const sum = dailySummary(stays.map((s) => ({ date: s.date, code: s.code, shift_code: null })), stayCodes, dates[0], dates[dates.length - 1]);
+    return Object.fromEntries(
+      sum.days.map((d) => [d.date, { breakfast: d.breakfast, lunch: d.lunch, dinner: d.dinner, bed_night: d.bed_nights }]),
+    );
+  },
+};

@@ -1,0 +1,7 @@
+# Хуулж `worker/.dev.vars` болгоно (commit-д ✖). Бодит утга зөвхөн `wrangler secret put`-аар.
+# AUTH_HASH: node scripts/auth/hash-password.mjs <нэр>  (нууц үгийг stdin-ээр асууна)
+AUTH_HASH=
+# SESSION_SECRET: node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+SESSION_SECRET=
+# Cloudflare Turnstile тест secret — үргэлж давна (local-д л)
+TURNSTILE_SECRET=1x0000000000000000000000000000000AA

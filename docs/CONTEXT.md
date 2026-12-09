@@ -22,7 +22,7 @@ tags: [context, moc]
 | Дэлгэц (UI) | §6 (тухайн #), §6.2 | `src/app/(board|employees|reports|admin)/`, `src/components/` (ui/, feedback/ = confirm/toast/төлөв, date-bar, screen, format) |
 | API клиент, mock | §4, `src/domain/types/api.ts` | `src/api/` (`api()`, `useApi`, `useWrite`→`components/feedback`, `useSettings`, `useAuth`, `useDevice`); mock = `src/api/mock/` (`EXPO_PUBLIC_API_MOCK=1`, `?mock=empty|error|slow`) |
 | Тайлан Excel | §6.1 | `src/domain/report/` |
-| PWA / офлайн, 2 хэрэглэгчийн зөрчил | §6 #14, §6.1 (сүүлийн догол), §6.2 (Утсанд суулгах), §8 | `src/offline/` (SW бүртгэл, суулгах helper, `InstallGuide`), `public/` (`sw.js`, `manifest.webmanifest`, `icons/`), `src/app/+html.tsx` (root HTML) |
+| PWA / офлайн, 2 хэрэглэгчийн зөрчил | §6 #14, §6.1 (сүүлийн догол), §6.2 (Утсанд суулгах), §8 | `src/offline/` (SW бүртгэл, суулгах helper, `InstallGuide`; A08-2: `read-cache.ts` GET кэш, `sync-engine.ts` дараалал/синк/зөрчил, `ops.ts` зам шалгах + optimistic давхарга, `storage.ts`/`idb-storage.ts` IndexedDB, `transport.ts`, `offline-client.ts` singleton + `submitWrite`, `use-sync-state.ts` hook), `public/` (`sw.js`, `manifest.webmanifest`, `icons/`), `src/app/+html.tsx` (root HTML) |
 | Deploy | §4, §7 үе 9 | `worker/wrangler.toml` |
 | Бодит датаар тулгах тест (A09) | §2.2, §2.3, §3 | `tests/` (`fixtures/november.ts` — ирц + Excel-ийн доод мөр, `fixtures/seed.ts` — 0002_seed.sql, `fixtures/pipelines.ts` — A02-3/A03-2 залгах) |
 | Тест өгөгдөл | §2.3 (хүлээгдэх тоо) | `docs/Өрөө бүртгэл.xlsx`, `docs/ShiftChange.xlsx`, `src/assets/rooms_master.xlsx` |

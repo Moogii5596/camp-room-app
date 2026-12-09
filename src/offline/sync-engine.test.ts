@@ -330,4 +330,28 @@ describe('гарах үеийн цэвэрлэгээ (A09-3 S8)', () => {
     expect(deleted).toEqual(['pages-v2', 'pages-v1']);
     c.stop();
   });
+
+  it('IndexedDB гацвал timeout-оор үргэлжилнэ: санах ой хоосорч, camp-offline санг устгах оролдлого', async () => {
+    const { initOffline, clearOfflineData } = await import('./offline-client');
+    online = false;
+    const c = initOffline({ getDevice: () => 'Утас-1', storage, transport: server.transport, isOnline: () => online, autoStart: false });
+    await c.engine.enqueue(stayOp(1, '2026-12-10', 'A'));
+    expect(c.engine.getSyncState().pendingCount).toBe(1);
+    storage.clear = () => new Promise<void>(() => undefined); // хэзээ ч дуусахгүй (blocked)
+    const deleteDatabase = vi.fn();
+    vi.stubGlobal('indexedDB', { deleteDatabase });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const p = clearOfflineData();
+      await vi.advanceTimersByTimeAsync(3_000);
+      await p;
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      warn.mockRestore();
+    }
+    expect(deleteDatabase).toHaveBeenCalledWith('camp-offline');
+    expect(c.engine.getSyncState()).toMatchObject({ pendingCount: 0, conflicts: [], lastSyncAt: null });
+    c.stop();
+  });
 });

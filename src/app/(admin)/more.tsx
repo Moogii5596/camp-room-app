@@ -4,7 +4,8 @@
 import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
-import { API_MOCK, setDevice, useAuth, useDevice } from '@/api';
+import { API_MOCK, errorMessage, setDevice, useAuth, useDevice } from '@/api';
+import { LogoutOfflineError } from '@/api/logout';
 import { useConfirm, useToast } from '@/components/feedback';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
@@ -61,7 +62,13 @@ export default function MoreScreen() {
             pending > 0
               ? `Синк хийгдээгүй ${pending} өөрчлөлт устна. Гарах уу?`
               : 'Дахин нэвтрэхэд нууц үг шаардлагатай.';
-          if (await confirm({ title: 'Гарах уу?', message, confirmText: 'Гарах', destructive: true })) await logout();
+          if (!(await confirm({ title: 'Гарах уу?', message, confirmText: 'Гарах', destructive: true }))) return;
+          try {
+            await logout();
+          } catch (e) {
+            // Сүлжээгүй → «Сүлжээгүй үед гарах боломжгүй…»; нэвтэрсэн хэвээр үлдэнэ
+            toast.error(e instanceof LogoutOfflineError ? e.message : errorMessage(e));
+          }
         }}
       />
     </Screen>

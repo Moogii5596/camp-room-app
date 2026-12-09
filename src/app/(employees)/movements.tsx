@@ -7,7 +7,7 @@ import { useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
-import { api, useApi, useDevice } from '@/api';
+import { api, apiWrite, isQueued, useApi, useDevice } from '@/api';
 import { errorMessage } from '@/api/errors';
 import { EmptyState, useConfirm, useToast, useWrite } from '@/components/feedback';
 import { DateBar } from '@/components/date-bar';
@@ -115,12 +115,14 @@ export default function MovementsScreen() {
     });
     const res = await run((o) =>
       dir === 'in'
-        ? api('POST /api/stays/arrivals', {
+        ? apiWrite('POST /api/stays/arrivals', {
             body: { device, date, code: code as 'R1' | 'R2' | 'R3', employees, allow_over_capacity: allowOver || o.allowOverCapacity || undefined, force: o.force || undefined },
           })
-        : api('POST /api/stays/departures', { body: { device, date, code: code as 'D1' | 'D2' | 'D3', employees, force: o.force || undefined } }),
+        : apiWrite('POST /api/stays/departures', { body: { device, date, code: code as 'D1' | 'D2' | 'D3', employees, force: o.force || undefined } }),
     );
     if (!res) return;
+    // Сүлжээгүй — дараалалд хадгалсан (toast useWrite-д); үр дүн синкийн дараа (зөрчил гарвал толгойн мөрөнд)
+    if (isQueued(res)) return reset();
     const okN = res.results.filter((r) => r.ok).length;
     const failN = res.results.length - okN;
     if (failN) toast.warning(`${okN} амжилттай, ${failN} бүртгэгдсэнгүй`);

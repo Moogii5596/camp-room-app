@@ -7,7 +7,7 @@
 //    (энэ төхөөрөмж, ижил утга) бичигдсэн гэж үзнэ; энэ клиентийн өмнөх op-оос үүссэн зөрчлийг expected-ийг шинэчилж дахин илгээнэ.
 import type { ConflictBody, SyncOp, SyncOpResult } from '@/domain/types/api';
 
-import { applyPendingOps, assertQueueable, isEchoReplay, isSelfInflicted, rebaseOp, REBASE_ROUTES } from './ops';
+import { applyPendingOps, assertQueueable, isEchoReplay, isSelfInflicted, movementFailures, rebaseOp, REBASE_ROUTES } from './ops';
 import { defaultIsOnline } from './read-cache';
 import type { OfflineStorage } from './storage';
 import { classifyError, type SyncTransport } from './transport';
@@ -284,6 +284,13 @@ export class SyncEngine {
     await this.o.storage.put('issues', issue.id, issue);
   }
 
+  /** Бөөн ирэлт/явалтын хэсэгчилсэн амжилтгүй ажилтнуудыг UI-д харуулна (офлайнд toast харагдаагүй). */
+  private async addMovementFailures(q: QueuedOp, id: string, result: unknown, at: string) {
+    const f = movementFailures(q.op, result);
+    if (!f) return;
+    await this.addIssue({ id, kind: 'rejected', op: f.op, error: f.error, partial_result: result, device: q.device, at });
+  }
+
   private async rememberOwnWrite(updated_at: string | undefined, seq: number) {
     if (!updated_at || this.ownWrites.some((w) => w.at === updated_at)) return;
     this.ownWrites = [...this.ownWrites, { at: updated_at, seq }].slice(-this.o.ownWritesMax);
@@ -364,10 +371,13 @@ export class SyncEngine {
             await this.removeQueued(q.op.op_id);
             r.applied++;
             progressed = true;
+            await this.addMovementFailures(q, q.op.op_id, res.result, now);
           } else if (res.status === 'conflict') {
             progressed = true;
             const partial = res.result as { updated_at?: string } | undefined;
             if (partial?.updated_at) await this.rememberOwnWrite(partial.updated_at, q.seq);
+            // зөрчилгүй хэсгийн бусад шалтгаанаар унасан ажилтнууд (дүүрсэн өрөө г.м.) — тусдаа асуудал
+            await this.addMovementFailures(q, `${q.op.op_id}:failed`, res.result, now);
             // Зөвхөн ЭНЭ op-оос өмнөх (seq бага) өөрийн бичилт: дараагийн op аль хэдийн бичигдсэн бол (энэ op 5xx/дахин
             // илгээгдсэн) хуучин утгаар дарахгүй — UI-д зөрчил болгоно.
             const earlierOwn = new Set(this.ownWrites.filter((w) => w.seq < q.seq).map((w) => w.at));

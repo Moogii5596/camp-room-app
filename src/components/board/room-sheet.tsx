@@ -6,7 +6,7 @@ import { router, type Href } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Switch, View } from 'react-native';
 
-import { api, useDevice, useSettings } from '@/api';
+import { api, useDevice, useOnline, useSettings } from '@/api';
 import { useToast, useWrite } from '@/components/feedback';
 import { dateLabel } from '@/components/format';
 import { levelStyle } from '@/components/occupancy';
@@ -53,6 +53,8 @@ export function RoomSheet({ room, date, onClose, onSaved }: { room: RoomOccupanc
   const device = useDevice();
   const toast = useToast();
   const { run, busy } = useWrite();
+  // Өрөөний тохиргоо дараалалд ордоггүй — офлайнд хадгалах товч идэвхгүй
+  const online = useOnline();
   const { settings } = useSettings();
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState<Form | null>(room ? toForm(room) : null);
@@ -126,7 +128,7 @@ export function RoomSheet({ room, date, onClose, onSaved }: { room: RoomOccupanc
     editing ? (
       <>
         <Button variant="secondary" title="Болих" onPress={() => (setForm(toForm(room)), setEditing(false))} disabled={busy} />
-        <Button title="Хадгалах" onPress={save} loading={busy} disabled={!!sizeError} />
+        <Button title={online ? 'Хадгалах' : 'Сүлжээгүй'} onPress={save} loading={busy} disabled={!!sizeError || !online} />
       </>
     ) : (
       <Button variant="secondary" title="Өрөөний тохиргоо засах" onPress={() => setEditing(true)} />

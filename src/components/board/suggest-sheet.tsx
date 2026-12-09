@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
-import { api, useApi, useDevice } from '@/api';
+import { apiWrite, useApi, useDevice } from '@/api';
 import { AsyncView, useWrite } from '@/components/feedback';
 import { dateLabel, employeeLabel } from '@/components/format';
 import { ThemedText } from '@/components/themed-text';
@@ -42,7 +42,7 @@ export function SuggestSheet({ employee, date, onClose, onAssigned }: { employee
     setPicking(room_no);
     const res = await run(
       (o) =>
-        api('POST /api/stays/room-move', {
+        apiWrite('POST /api/stays/room-move', {
           body: {
             device,
             employee_id: employee.id,

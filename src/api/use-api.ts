@@ -1,7 +1,7 @@
 /**
  * Унших endpoint-ийн hook: { data, loading, error, reload }. Шинэ сан нэмэхгүй (AGENTS §2).
  *   const rooms = useApi('GET /api/rooms', { query: { date, shift_code } });
- * args өөрчлөгдвөл (JSON-оор харьцуулна) дахин татна; өмнөх хүсэлтийг цуцална.
+ * args өөрчлөгдвөл (JSON-оор харьцуулна) дахин татна; өмнөх хүсэлтийг цуцална. Шинэ args-ийн дата ирэх хүртэл data = undefined.
  * `null` args = татахгүй (жнь сонголт хийгдээгүй).
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -19,7 +19,7 @@ export interface ApiState<T> {
 
 export function useApi<R extends AnyRoute>(route: R, args: ApiArgs<R> | null = {} as ApiArgs<R>): ApiState<ApiRes<R>> {
   const key = args === null ? null : JSON.stringify(args);
-  const [data, setData] = useState<ApiRes<R>>();
+  const [store, setStore] = useState<{ key: string; data: ApiRes<R> }>();
   const [loading, setLoading] = useState(key !== null);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
@@ -36,7 +36,7 @@ export function useApi<R extends AnyRoute>(route: R, args: ApiArgs<R> | null = {
     setError(null);
     api(route, { ...(argsRef.current as ApiArgs<R>), signal: ctrl.signal })
       .then((res) => {
-        if (!ctrl.signal.aborted) setData(res);
+        if (!ctrl.signal.aborted) setStore({ key, data: res });
       })
       .catch((e) => {
         if (ctrl.signal.aborted || (e as Error)?.name === 'AbortError') return;
@@ -49,5 +49,7 @@ export function useApi<R extends AnyRoute>(route: R, args: ApiArgs<R> | null = {
   }, [route, key, tick]);
 
   const reload = useCallback(() => setTick((t) => t + 1), []);
-  return { data, loading, error, reload };
+  // Түлхүүр (args) солигдсон бол хуучин датаг буцаахгүй (өөр сар/ажилтны дата холилдохгүй); reload-д хадгална
+  const data = store && store.key === key ? store.data : undefined;
+  return { data, loading: loading || (key !== null && data === undefined && !error), error, reload };
 }

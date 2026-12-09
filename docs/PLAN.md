@@ -10,7 +10,7 @@ tags: [plan, progress]
 > Хүрээ, дүрэм → `docs/PRD.md` §7. Энд зөвхөн **явц, Зогссон цэг, техник шийдвэр**. Блок дуусах бүрт шинэчилнэ.
 
 ## Зогссон цэг
-2026-12-09 (L2): A05-1/2/3 салбар `claude/sleepy-mendel-tuw04b`-д (56edb19, fdaaa33, ebe963b), verify ногоон, wrangler dev + local D1 + mock (`EXPO_PUBLIC_API_MOCK=1`) 390px-д бүх дэлгэц шалгасан. Дараа: A09 шалгалт → web-д merge; L1 endpoint бэлэн болмогц mock-гүй build. A07-2 A03-2-ыг хүлээж байна.
+2026-12-09 (L2): A05-1/2/3 салбар `claude/sleepy-mendel-tuw04b`-д (56edb19, fdaaa33, ebe963b), verify ногоон, wrangler dev + local D1 + mock (`EXPO_PUBLIC_API_MOCK=1`) 390px-д бүх дэлгэц шалгасан. A09 ревью хийсэн, засвар (useApi хуучин дата, PATCH зөвхөн өөрчлөгдсөн талбар, movements `expected_updated_at`) орсон. Дараа: web-д merge (A00/хэрэглэгч); L1 endpoint бэлэн болмогц mock-гүй build. A07-2 A03-2-ыг хүлээж байна.
 2026-12-09 (A00-int): **Давалгаа 1 нэгтгэсэн** — A01-2, A02-2, A03-1, A06-1, A07-1 A09-0 шалгаж (засвартай) `web`-д (2382235), merge бүрийн дараа verify ногоон, local D1 0001–0003 apply OK (147 өрөө). PRD §2.9 хэрэглэгч 2026-12-09 баталсан. Давалгаа 1-ээс үлдсэн A03-2, A05-1, A08-1 → давалгаа 2-т L1/L2/L3-ээр. Дараагийнх — **давалгаа 2**: L1 Backend, L2 Frontend, L3 Офлайн+Тест (AGENTS §8).
 A04-1: `src/domain/types/api.ts` — бүх endpoint, DTO, 409 `ConflictBody`, `device` + `expected_updated_at`, `/api/sync`. Дараа: A02-1 `db.ts`-тэй нэр тулгах; A04-2/3 хэрэгжүүлнэ.
 
@@ -75,6 +75,7 @@ A04-1: `src/domain/types/api.ts` — бүх endpoint, DTO, 409 `ConflictBody`, `
 - 2026-12-09 (A00-int): A06-1 — lucid-brown сонгосон: PRD §2.9-ийг stays түвшинд бүрэн (гараар хамгаалалт, жолооч/сунгалтын асуулт, ирцтэй зөрүү 0) гүйцэтгэсэн; darwin зөвхөн заалт буцааж, Лхагвыг хатуу бичсэн, жолоочгүй.
 
 ## Нээлттэй / хэрэглэгчээс асуух
+- L2 → A00/L1 (гэрээ, A09 ревью): `room-move` ба `MovementEmployee`-ийн `expected_updated_at`-ийг клиент **ажилтны** `updated_at`-аар илгээнэ — Worker мөн ажилтны мөртэй харьцуулах ёстой (stays биш); api.ts-д тодруулах. Query boolean (`active`, `new_hire`) `"true"/"false"` string-ээр ирнэ.
 - L2 → A00 (гэрээ): `GET /api/employees`-д `no_room` / `no_id` / `no_shift` шүүлтүүр алга (PRD §2.4 бүлэг) — одоо клиент ачаалсан хуудсаа шүүнэ. `OvertimeDecisionsRequest` `leave`-д явах огноо алга.
 - A04-1: `driver_types` PRD §5-ын 9 хүснэгтэд алга, гэвч AGENTS §2 / PLAN A02-1 шаардана → PRD §5-д нэмэх үү?
 - A04-1: `change_log`-д undo-д хэрэгтэй талбар алга (`undone`, мөрийн date) → A02-1 migration-д нэмэх үү?

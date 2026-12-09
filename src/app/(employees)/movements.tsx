@@ -93,6 +93,8 @@ export default function MovementsScreen() {
 
   const opt = MEALS[dir].find((m) => m.meal === meal) ?? MEALS[dir][0];
   const code = opt.code;
+  // Огноо/хоолны цаг солигдвол өмнөх үр дүн (ба «Нэмэлт ор» дахин илгээлт) хүчингүй
+  useEffect(() => setResult(null), [date, meal]);
 
   const submit = async (only?: number[], allowOver?: boolean) => {
     const target = only ? list.filter((e) => only.includes(e.id)) : list;
@@ -108,7 +110,7 @@ export default function MovementsScreen() {
     }
     const employees = target.map((e) => {
       const r = rooms[e.id]?.trim();
-      return { employee_id: e.id, ...(dir === 'in' && r ? { room_no: r } : {}) };
+      return { employee_id: e.id, expected_updated_at: e.updated_at, ...(dir === 'in' && r ? { room_no: r } : {}) };
     });
     const res = await run((o) =>
       dir === 'in'

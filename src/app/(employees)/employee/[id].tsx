@@ -66,11 +66,15 @@ export default function EmployeeScreen() {
     if (!emp || !editing) return;
     if (!editing.form.name.trim()) return setNameError('Нэр заавал.');
     setNameError(null);
+    // Зөвхөн өөрчлөгдсөн талбар — 409 «дарах» үед бусдын зассан талбарыг дарахгүй
+    const next = { ...formValues(editing.form), active: editing.active };
+    const patch = Object.fromEntries(Object.entries(next).filter(([k, v]) => (emp as unknown as Record<string, unknown>)[k] !== v));
+    if (Object.keys(patch).length === 0) return setEditing(null);
     const res = await run(
       (o) =>
         api('PATCH /api/employees/:id', {
           params: { id: emp.id },
-          body: { device, expected_updated_at: emp.updated_at, force: o.force || undefined, ...formValues(editing.form), active: editing.active },
+          body: { device, expected_updated_at: emp.updated_at, force: o.force || undefined, ...patch },
         }),
       { success: 'Хадгаллаа' },
     );

@@ -10,7 +10,7 @@ import { api, useApi, useDevice } from '@/api';
 import { ChangeRow, ImportRow, usePagedHistory } from '@/components/admin/history-list';
 import { describeChange, SOURCE_LABEL } from '@/components/admin/history-format';
 import { AdminBack } from '@/components/admin/nav';
-import { useOnline } from '@/components/admin/use-online';
+import { useOnline } from '@/api';
 import { useDebounced } from '@/components/employees/use-debounced';
 import { EmptyState, ErrorState, LoadingState, useConfirm, useToast, useWrite } from '@/components/feedback';
 import { employeeLabel, isIsoDateString } from '@/components/format';

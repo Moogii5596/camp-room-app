@@ -14,7 +14,7 @@ import { decisionsLabel, toResolutions, type Decisions, type RowDecision } from 
 import { AdminBack } from '@/components/admin/nav';
 import { arrivalDate, dryRunBody, ImportFileError, parseAttendanceSheet, parseImportFile, type ParsedFile } from '@/components/admin/parse-file';
 import { canPickFile, pickFile } from '@/components/admin/pick-file';
-import { useOnline } from '@/components/admin/use-online';
+import { useOnline } from '@/api';
 import { ErrorState, LoadingState, useConfirm, useWrite } from '@/components/feedback';
 import { ubToday } from '@/components/format';
 import { Screen } from '@/components/screen';

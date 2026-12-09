@@ -255,7 +255,14 @@ async function overtimeDecisions(db: D1Database, body: Partial<OvertimeDecisions
         ? (d.date ?? leaveDateDefault({ outs: lc.outs(d.employee_id), shift_code: emp.shift_code, stays, today }))
         : today;
     // шийдвэрийн өдөр «ээлж солилцоо», бөглөсөн R / төлөвлөсөн D1 «автомат»; гараар зассан өдрийг дарахгүй, тоолно
-    const plan = planOvertimeDecision(stays, { decision: d.decision, date, until: d.until, schedules, source: SHIFT_CHANGE_SOURCE });
+    const plan = planOvertimeDecision(stays, {
+      decision: d.decision,
+      date,
+      until: d.until,
+      today,
+      schedules,
+      source: SHIFT_CHANGE_SOURCE,
+    });
     skipped += plan.skipped.length;
     writes.push(...stayOpsToWrites(d.employee_id, plan.ops));
     events.push({

@@ -362,6 +362,47 @@ describe('overtime', () => {
     ]);
   });
 
+  describe('буух: явах огноо (A04-4)', () => {
+    const base = [st('2026-12-08', 'R'), st('2026-12-09', 'R'), st('2026-12-10', 'D1', 'автомат', 1)];
+    const leave = (stays: DayStay[], date: string) =>
+      applyOps(stays, planOvertimeDecision(stays, { decision: 'leave', date, today: '2026-12-09', schedules: SCHEDULES, source: 'ээлж солилцоо' }).ops);
+    const codes = (xs: DayStay[]) => xs.map((s) => [s.date, s.code]);
+
+    it('R-ийн дарааллаас хойш: завсарт R (төлөвлөсөн D1 → R), date-д D1', () => {
+      const after = leave(base, '2026-12-12');
+      expect(codes(after)).toEqual([
+        ['2026-12-08', 'R'],
+        ['2026-12-09', 'R'],
+        ['2026-12-10', 'R'],
+        ['2026-12-11', 'R'],
+        ['2026-12-12', 'D1'],
+      ]);
+      expect(after[2]).toMatchObject({ source: 'автомат', planned: 1, room_no: '101' });
+      expect(after[4]).toMatchObject({ source: 'ээлж солилцоо', room_no: '101' });
+    });
+    it('завсарт гараар зассан өдрийг дарахгүй', () => {
+      const stays = [...base, st('2026-12-11', 'D2', 'гараар')];
+      const plan = planOvertimeDecision(stays, { decision: 'leave', date: '2026-12-13', today: '2026-12-09', schedules: SCHEDULES, source: 'ээлж солилцоо' });
+      expect(plan.skipped.map((s) => s.date)).toContain('2026-12-11');
+      expect(codes(applyOps(stays, plan.ops)).find(([d]) => d === '2026-12-11')).toEqual(['2026-12-11', 'D2']);
+    });
+    it('маргааш: зөвхөн D1, хойших R/төлөвлөсөн D1 хасагдана', () => {
+      const stays = [...base.slice(0, 2), st('2026-12-10', 'R', 'автомат', 1), st('2026-12-11', 'D1', 'автомат', 1)];
+      expect(codes(leave(stays, '2026-12-10'))).toEqual([
+        ['2026-12-08', 'R'],
+        ['2026-12-09', 'R'],
+        ['2026-12-10', 'D1'],
+      ]);
+    });
+    it('өнгөрсөн өдөр: тэр өдөр D1, хойших автомат R хасагдана, импортын R үлдэнэ', () => {
+      const stays = [st('2026-12-07', 'R'), st('2026-12-08', 'R', 'автомат', 1), st('2026-12-09', 'R', 'автомат', 1), st('2026-12-10', 'D1', 'автомат', 1)];
+      expect(codes(leave(stays, '2026-12-08'))).toEqual([
+        ['2026-12-07', 'R'],
+        ['2026-12-08', 'D1'],
+      ]);
+    });
+  });
+
   it('Лхагва (ээлж солих өдөр) шийдвэр: +7 хоног', () => {
     expect(overtimeWindow(SCHEDULES, '2026-11-18')).toEqual({ until: '2026-11-25', leave: '2026-11-26' });
     const stays = [st('2026-11-17', 'R'), st('2026-11-18', 'R')];

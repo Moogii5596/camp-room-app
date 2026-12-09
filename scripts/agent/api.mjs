@@ -6,12 +6,14 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 const BASE = process.env.BASE || 'http://127.0.0.1:8787';
 const JAR = 'worker/.wrangler/api-cookie';
+const ORIGIN = new URL(BASE).origin;
 const [method = 'GET', path = '/api/health', raw] = process.argv.slice(2);
 
 async function login() {
   const r = await fetch(`${BASE}/api/auth/login`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    // CSRF шалгалт: бичих хүсэлтэд Origin (= BASE) шаардлагатай (worker/src/auth guardApi)
+    headers: { 'content-type': 'application/json', origin: ORIGIN },
     body: JSON.stringify({ username: process.env.DEV_USER || 'dev', password: process.env.DEV_PASS || 'devpass-local-1', turnstile_token: 'x' }),
   });
   if (!r.ok) throw new Error(`login ${r.status} ${await r.text()}`);
@@ -23,7 +25,7 @@ async function login() {
 
 const body = raw ? (raw.startsWith('@') ? readFileSync(raw.slice(1), 'utf8') : raw) : undefined;
 const call = (cookie) =>
-  fetch(`${BASE}${path}`, { method, headers: { cookie, ...(body ? { 'content-type': 'application/json' } : {}) }, body });
+  fetch(`${BASE}${path}`, { method, headers: { cookie, origin: ORIGIN, ...(body ? { 'content-type': 'application/json' } : {}) }, body });
 
 let cookie = existsSync(JAR) ? readFileSync(JAR, 'utf8') : await login();
 let res = await call(cookie);

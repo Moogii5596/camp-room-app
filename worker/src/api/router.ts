@@ -1,7 +1,7 @@
 // Энгийн router: `'METHOD /api/зам/:param'` → handler. `dispatch` нь /api/sync-д дотоод дуудлагад ч ашиглагдана.
 import type { ApiRoute } from '../../../src/domain/types/api';
 import type { Env } from '../index';
-import { ApiError, errorResponse, invalid, json } from './http';
+import { errorResponse, invalid, json } from './http';
 
 export interface Ctx {
   env: Env;
@@ -54,15 +54,20 @@ export class Router {
       pathHit = true;
       if (r.method !== method) continue;
       const params: Record<string, string> = {};
-      r.keys.forEach((k, i) => (params[k] = decodeURIComponent(m[i + 1])));
-      return { r, params, pathHit };
+      try {
+        r.keys.forEach((k, i) => (params[k] = decodeURIComponent(m[i + 1])));
+      } catch {
+        return { r: null, params: {}, pathHit, badPath: true }; // `%E0` г.м. буруу кодчилол
+      }
+      return { r, params, pathHit, badPath: false };
     }
-    return { r: null, params: {}, pathHit };
+    return { r: null, params: {}, pathHit, badPath: false };
   }
 
   /** Дотоод дуудлага (sync): body-г шууд өгнө. */
   async dispatch(env: Env, method: string, pathname: string, query: URLSearchParams, readBody: () => Promise<unknown>): Promise<Response> {
-    const { r, params, pathHit } = this.match(method, pathname);
+    const { r, params, pathHit, badPath } = this.match(method, pathname);
+    if (badPath) return json({ error: { code: 'validation', message: 'Замын кодчилол буруу.' } }, 400);
     if (!r) {
       return json({ error: { code: 'not_found', message: pathHit ? 'Энэ аргаар дуудах боломжгүй.' : 'Олдсонгүй.' } }, pathHit ? 405 : 404);
     }
@@ -92,9 +97,20 @@ export class Router {
 
   async handle(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    const max = maxBodyBytes(url.pathname);
+    const tooLarge = () => json({ error: { code: 'validation', message: 'Хүсэлт хэт том.' } }, 413);
+    // Хэмжээ: эхлээд content-length (уншихаас өмнө), дараа нь бодит байт (UTF-16 урт биш)
+    if (Number(request.headers.get('content-length') ?? 0) > max) return tooLarge();
+    let text = '';
+    if (request.body) {
+      const buf = await request.arrayBuffer();
+      if (buf.byteLength > max) return tooLarge();
+      if (buf.byteLength > 0 && !(request.headers.get('content-type') ?? '').toLowerCase().startsWith('application/json')) {
+        return json({ error: { code: 'validation', message: 'Хүсэлт JSON (content-type: application/json) байх ёстой.' } }, 415);
+      }
+      text = new TextDecoder().decode(buf);
+    }
     return this.dispatch(env, request.method, url.pathname, url.searchParams, async () => {
-      const text = await request.text();
-      if (text.length > 8_000_000) throw new ApiError('validation', 'Хүсэлт хэт том.');
       try {
         return text ? JSON.parse(text) : undefined;
       } catch {
@@ -102,4 +118,11 @@ export class Router {
       }
     });
   }
+}
+
+/** Body-ийн дээд хэмжээ (байт): импорт (Excel-ийн JSON) 8 MB, бусад 256 KB. */
+export const IMPORT_MAX_BYTES = 8_000_000;
+export const DEFAULT_MAX_BYTES = 256 * 1024;
+export function maxBodyBytes(pathname: string): number {
+  return pathname.startsWith('/api/import/') ? IMPORT_MAX_BYTES : DEFAULT_MAX_BYTES;
 }

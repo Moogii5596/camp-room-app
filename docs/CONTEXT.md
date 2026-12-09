@@ -2,7 +2,7 @@
 title: "CONTEXT — юу хаана байна"
 type: Guide
 status: Active
-last_updated: 2026-11-18
+last_updated: 2026-12-09
 tags: [context, moc]
 ---
 
@@ -19,7 +19,8 @@ tags: [context, moc]
 | DB / migration | §5 | `worker/migrations/` |
 | API | §4, §5, §6 (# мөр) | `worker/src/` |
 | Нэвтрэлт, хамгаалалт | §4.1 | `worker/src/auth*` |
-| Дэлгэц (UI) | §6 (тухайн #), §6.2 | `src/app/`, `src/components/` |
+| Дэлгэц (UI) | §6 (тухайн #), §6.2 | `src/app/(board|employees|reports|admin)/`, `src/components/` (ui/, feedback/ = confirm/toast/төлөв, date-bar, screen, format) |
+| API клиент, mock | §4, `src/domain/types/api.ts` | `src/api/` (`api()`, `useApi`, `useWrite`→`components/feedback`, `useSettings`, `useAuth`, `useDevice`); mock = `src/api/mock/` (`EXPO_PUBLIC_API_MOCK=1`, `?mock=empty|error|slow`) |
 | Тайлан Excel | §6.1 | `src/domain/report/` |
 | PWA / офлайн, 2 хэрэглэгчийн зөрчил | §6 #14, §6.1 (сүүлийн догол), §8 | `src/offline/`, `public/sw.js` |
 | Deploy | §4, §7 үе 9 | `worker/wrangler.toml` |
@@ -27,13 +28,8 @@ tags: [context, moc]
 
 > Хавтас үүсгэх үед энэ хүснэгтийн «Код» баганыг бодит замаар шинэчилнэ.
 
-## 2. Одоогийн код (хуучин Expo, `main`)
-| Файл | Агуулга |
-|---|---|
-| `src/app/index.tsx` (828 мөр) | Бүх дэлгэц: самбар, шүүлт, хайлт, модалууд (нэмэх, өрөө солих, буулгах) — хуваагдана |
-| `src/services/database.ts` | expo-sqlite схем (rooms, employees), Excel seed, CRUD → API клиентээр солигдоно |
-| `src/services/excelService.ts` | Ажилтны жагсаалт экспорт (expo-sharing) |
-| `src/constants/campData.ts` | `Room`, `Employee`, `RoomWithOccupancy` төрөл |
+## 2. Хуучин код (`main`)
+`src/app/index.tsx` (828 мөр, expo-sqlite) → A05-1-д дэлгэцүүдэд хуваагдсан; `src/services/*`, `src/constants/campData.ts` устгагдсан (`web`).
 
 ## 3. Уншихгүй
 `node_modules/`, `package-lock.json`, `assets/`, `dist/`, `.expo/`, `src/assets/employee.xlsx` (хэрэглэхгүй), `.xlsx`-ийг түүхийгээр, `docs/PRD.md`-ийг бүтнээр.

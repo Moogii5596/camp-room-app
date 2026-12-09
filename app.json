@@ -34,8 +34,6 @@
           "imageWidth": 76
         }
       ],
-      "expo-sqlite",
-      "expo-sharing",
       "expo-asset"
     ],
     "experiments": {

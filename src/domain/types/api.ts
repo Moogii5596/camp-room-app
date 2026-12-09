@@ -611,10 +611,6 @@ export interface ImportCommitResponse {
 }
 
 /**
- * POST /api/import/overtime-decisions — дахин сунгах / буух. Шийдвэрийн өдөр = ubToday(); ажилтан өнөөдөр эсвэл
- * өчигдөр кемпт (R, R1–R3) байх ёстой, эс бөгөөс бүх хүсэлт 400 validation.
- */
-/**
  * POST /api/import/overtime-decisions хариу. Гараар зассан өдрийг (жнь `leave` огнооноос өмнө гараар бичсэн D2) сервер
  * дарахгүй (guardManual) — 400 биш, хадгална; тэр өдрүүдийг `skipped`-д буцааж UI анхааруулга харуулна
  * (хэрэглэгч 2026-12-09, A00 шийдвэр). Хуучин Worker илгээхгүй байж болно (optional).
@@ -626,6 +622,10 @@ export interface OvertimeDecisionsResponse extends WriteResult {
   skipped?: Array<{ employee_id: number; label: string; days: Array<{ date: IsoDate; code: string }> }>;
 }
 
+/**
+ * POST /api/import/overtime-decisions — дахин сунгах / буух. Шийдвэрийн өдөр = ubToday(); ажилтан өнөөдөр эсвэл
+ * өчигдөр кемпт (R, R1–R3) байх ёстой, эс бөгөөс бүх хүсэлт 400 validation.
+ */
 export interface OvertimeDecisionsRequest extends WriteMeta {
   decisions: Array<{
     employee_id: number;

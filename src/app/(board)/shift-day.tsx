@@ -87,7 +87,7 @@ export default function ShiftDayScreen() {
     setDeciding(null);
     const warning = res ? overtimeSkippedWarning(res) : null;
     // 400 биш: шийдвэр хадгалагдсан, гараар зассан өдрийг дараагүй — анхааруулна (A00 шийдвэр)
-    if (warning) await confirm({ title: 'Гараар зассан өдөр өөрчлөгдөөгүй', message: warning, confirmText: 'Ойлголоо', cancelText: 'Хаах' });
+    if (warning) await confirm({ title: 'Гараар зассан өдөр өөрчлөгдөөгүй', message: warning, confirmText: 'Ойлголоо' });
     if (res) day.reload();
   };
 

@@ -229,9 +229,8 @@ describe('b2. occupancy (PRD §6.2 «Дүүргэлтийн дүрэм», user d
   //   room — whether or not the room has an R1 arrival, whether or not their own shift is ending (N, W, NEW, early leavers,
   //   R1-today→D1-tomorrow alike).
   //   File: D1 on 11/05, 11/12, 11/19 → exempt on nights 11/04, 11/11, 11/18.
-  //   → over-capacity 11/04: 9, 11/11: 10, 11/18: 3 (user's figures; 706 on 11/04 still 6). Other readings checked: every D1 leaver /
-  //   exemption on every scheduled change date / R1 anywhere in camp → 9 / 10; R1 of the paired shift in the room → 12 / 16;
-  //   + own shift off-site d+1 → 14 / 17.
+  //   → over-capacity 11/04: 9, 11/11: 10, 11/18: 3 (user's figures; 706 on 11/04 still 6). Superseded readings: D1 exempt
+  //   only in rooms with an R1 arrival → 10 / 16 / 10; R1 of the paired shift in the room → 12 / 16; + own shift off-site d+1 → 14 / 17.
   const BED = new Set(['R', 'R1', 'R2', 'R3']);
   const DAY_MS = 86_400_000;
   const dayNo = (d: string) => Date.parse(`${d}T00:00:00Z`) / DAY_MS;

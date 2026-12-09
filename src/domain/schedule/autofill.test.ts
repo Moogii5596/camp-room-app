@@ -89,15 +89,39 @@ describe('departure (дүрэм 3)', () => {
     expect(Object.keys(codes(applyOps(before, plan.ops))).at(-1)).toBe('2026-11-12');
   });
 
-  it('гараар зассан өдөрт зогсож, дараагийн мөчлөгийг хөндөхгүй', () => {
+  it('гараар зассан өдрийг алгасаад цаашхи автомат R-ийг хасна, дараагийн мөчлөгийг хөндөхгүй', () => {
     const before = [...stint(), stay('2026-11-15', 'R', 'гараар'), stay('2026-12-02', 'R1', 'импорт')];
     const plan = planDeparture(before, { date: '2026-11-12', code: 'D1', source: 'ээлж солилцоо' });
     const after = codes(applyOps(before, plan.ops));
     expect(after['2026-11-14']).toBeUndefined();
     expect(after['2026-11-15']).toBe('R');
-    expect(after['2026-11-16']).toBe('R');
+    expect(after['2026-11-16']).toBeUndefined();
+    expect(after['2026-11-17']).toBeUndefined();
     expect(after['2026-12-02']).toBe('R1');
     expect(plan.skipped).toEqual([expect.objectContaining({ date: '2026-11-15', wanted: null })]);
+  });
+
+  it('гараар зассан R-ийн дараах автомат R ба төлөвлөсөн D1-ийг хасна; хоосон өдөрт зогсоно', () => {
+    const before = [
+      stay('2026-11-10', 'R'),
+      stay('2026-11-11', 'R', 'гараар'),
+      stay('2026-11-12', 'R', 'автомат', '101', 1),
+      stay('2026-11-13', 'R', 'гараар'),
+      stay('2026-11-14', 'R', 'автомат', '101', 1),
+      stay('2026-11-15', 'D1', 'автомат', '101', 1),
+      stay('2026-11-17', 'R', 'автомат', '101', 1),
+    ];
+    const plan = planDeparture(before, { date: '2026-11-10', code: 'D1', source: 'гараар' });
+    expect(codes(applyOps(before, plan.ops))).toEqual({
+      '2026-11-10': 'D1',
+      '2026-11-11': 'R',
+      '2026-11-13': 'R',
+      '2026-11-17': 'R',
+    });
+    expect(plan.skipped.map((x) => [x.date, x.wanted])).toEqual([
+      ['2026-11-11', null],
+      ['2026-11-13', null],
+    ]);
   });
 
   it('төлөвлөсөн хуучин явалтыг (planned D1) устгана', () => {

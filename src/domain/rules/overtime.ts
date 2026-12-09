@@ -1,7 +1,7 @@
 // Overtime (сунгалт) — PRD §2.9, §3: дараагийн ээлж солих (аль нэг ээлж ирэх) өдөр хүртэл (орно) R,
 // түүний дараах хамгийн ойрын явах өдөр D1 (автомат, planned=1). shiftchange/plan.ts-ийн OVERTIME салбартай ижил тооцоо.
 // R бөглөх/хасах = StayPlanner (src/domain/schedule) — давтахгүй.
-import { AUTO, StayPlanner, type DayStay, type StayPlan } from '../schedule/autofill';
+import { AUTO, isDepartureCode, StayPlanner, type DayStay, type StayPlan } from '../schedule/autofill';
 import { nextChangeDay, nextDeparture, type ShiftSchedule } from '../schedule/cycle';
 import { addDays } from '../schedule/dates';
 import type { IsoDate, StaySource } from '../types/db';
@@ -53,4 +53,19 @@ export function planOvertimeDecision(stays: readonly DayStay[], input: OvertimeD
   planner.extend({ from: date, until, source, room_no, force });
   if (leave) planner.depart({ date: leave, code: 'D1', source: AUTO, planned: 1, room_no, force });
   return planner.result();
+}
+
+/**
+ * «Буух» шийдвэрийн D1 өдөр (шийдвэрийн өдөр = decision): явж буй ээлжтэй хамт явна.
+ * decision-оос хойш (орохгүй) тасралтгүй дараалсан өдрүүдэд хамгийн ойрын D-код (ихэвчлэн OVERTIME-ийн төлөвлөсөн /
+ * автомат D1; бүртгэгдсэн явалт ч байж болно) байвал тэр өдөр — сунгалтын явах өдрийг хадгална (хоёр дахь D үүсгэхгүй);
+ * байхгүй бол маргааш өглөө (decision + 1, автобус).
+ */
+export function overtimeLeaveDay(stays: readonly DayStay[], decision: IsoDate): IsoDate {
+  const byDate = new Map(stays.map((s) => [s.date, s]));
+  for (let d = addDays(decision, 1); byDate.has(d); d = addDays(d, 1)) {
+    const s = byDate.get(d)!;
+    if (isDepartureCode(s.code)) return d;
+  }
+  return addDays(decision, 1);
 }

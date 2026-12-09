@@ -60,7 +60,7 @@ export function suggestRooms(input: SuggestInput): SuggestedRoom[] {
   const nightByRoom = new Map<string, Occupant[]>();
   for (const o of input.night ?? []) nightByRoom.set(o.room_no, [...(nightByRoom.get(o.room_no) ?? []), o]);
 
-  /** Хуваарьгүй эзэмшигч + хос бүлэг бүрийн ИХ ээлж (nightOccupancy-тай ижил дүрэм: хос ээлжийг нэмэхгүй) */
+  /** Орны эзэмшигч: хуваарьгүй + хос бүлэг бүрийн ИХ ээлж (A↔D нэг орыг ээлжлэн хэрэглэнэ). Шөнийн бодит дүүргэлт → nightOccupancy */
   const pairedHolders = (list: ReadonlyArray<{ shift_code: string | null }>) => {
     let extra = 0;
     const perShift = new Map<string, number>();

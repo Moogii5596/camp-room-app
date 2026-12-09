@@ -65,9 +65,11 @@ interface Decision {
   employee_id: number;
   decision: 'extend' | 'leave';
   until?: IsoDate;
+  /** Зөвхөн leave: D1 өдөр (байхгүй бол leaveDateDefault) */
+  date?: IsoDate;
 }
 
-function parseDecisions(v: unknown, today: IsoDate): Decision[] {
+export function parseDecisions(v: unknown, today: IsoDate): Decision[] {
   if (!Array.isArray(v) || !v.length) throw invalid('decisions: дор хаяж нэг шийдвэр өгнө үү.');
   if (v.length > MAX_DECISIONS) throw invalid(`decisions: ${MAX_DECISIONS}-аас ихгүй.`);
   const seen = new Set<number>();
@@ -85,15 +87,124 @@ function parseDecisions(v: unknown, today: IsoDate): Decision[] {
       if (until < today) throw invalid(`decisions[${i}].until: ${until} нь өнөөдрөөс (${today}) өмнө байна.`);
       if (until > maxUntil) throw invalid(`decisions[${i}].until: ${MAX_EXTEND_DAYS} хоногоос ихгүй (${maxUntil} хүртэл).`);
     }
-    return { employee_id, decision: d.decision, until };
+    let date: IsoDate | undefined;
+    if (d.date !== undefined && d.date !== null) {
+      if (d.decision !== 'leave') throw invalid(`decisions[${i}].date: зөвхөн буухад (leave).`);
+      date = reqDate(d.date, `decisions[${i}].date`);
+      if (date > maxUntil) throw invalid(`decisions[${i}].date: ${MAX_EXTEND_DAYS} хоногоос ихгүй (${maxUntil} хүртэл).`);
+    }
+    return { employee_id, decision: d.decision, until, date };
   });
+}
+
+/** Явах огноо (leave.date) сунгасан өдрөөс (since) хойш байх ёстой; since байхгүй бол доод хязгааргүй. */
+export function checkLeaveDate(date: IsoDate, since: IsoDate | null, i: number) {
+  if (since && date <= since)
+    throw invalid(`decisions[${i}].date: ${date} нь сунгасан өдрөөс (${since}) хойш байх ёстой.`, { since });
+}
+
+export interface LeaveOut {
+  date: IsoDate;
+  shift_code: string | null;
+}
+
+/**
+ * «Буух» шийдвэрийн default D1 (api.ts `OvertimeDecisionsRequest.decisions[].date`, `leave_date_default`):
+ * 1) тухайн ShiftChange импортын kind='out' мөрүүдээс ажилтны ээлжийн кодтой ижил мөрүүдийн MIN(date);
+ * 2) байхгүй бол аливаа 'out' мөрийн MIN(date); 3) байхгүй бол overtimeLeaveDay(stays, today).
+ */
+export function leaveDateDefault(input: {
+  outs: readonly LeaveOut[];
+  shift_code: string | null;
+  stays: readonly StayDay[];
+  today: IsoDate;
+}): IsoDate {
+  const minDate = (xs: readonly LeaveOut[]): IsoDate | undefined => xs.map((o) => o.date).sort()[0];
+  const same = input.shift_code ? minDate(input.outs.filter((o) => o.shift_code === input.shift_code)) : undefined;
+  return same ?? minDate(input.outs) ?? overtimeLeaveDay(input.stays, input.today);
+}
+
+/**
+ * Ажилтан бүрийн since (хамгийн сүүлийн shift_changes 'overtime' огноо) ба шийдвэрийг асуусан импорт: since-ээс
+ * хойших огноотой shift_changes мөртэй, буцаагдаагүй хамгийн сүүлийн ShiftChange импорт. ?1 = ажилтны id-ууд (JSON).
+ */
+const LEAVE_CTX_CTE = `WITH ot AS (
+    SELECT employee_id, max(date) AS since FROM shift_changes
+    WHERE kind = 'overtime' AND employee_id IN (SELECT value FROM json_each(?1)) GROUP BY employee_id),
+  x AS (
+    SELECT ot.employee_id, ot.since, (
+      SELECT max(sc.import_id) FROM shift_changes sc JOIN imports i ON i.id = sc.import_id
+      WHERE i.file_kind = 'shift_change' AND sc.date > ot.since
+        AND NOT EXISTS (SELECT 1 FROM change_log c WHERE c.action = 'undo' AND c.undo_of = 'import:' || i.id)
+    ) AS import_id FROM ot)`;
+
+type LeaveCtxRow = { employee_id: number; since: IsoDate; import_id: number | null };
+type LeaveOutRow = LeaveOut & { import_id: number };
+
+/** leave default-д хэрэгтэй 2 query (db.batch-д нэмнэ) */
+function leaveCtxStatements(db: D1Database, idsJson: string) {
+  return [
+    db.prepare(`${LEAVE_CTX_CTE} SELECT employee_id, since, import_id FROM x`).bind(idsJson),
+    db
+      .prepare(
+        `${LEAVE_CTX_CTE} SELECT DISTINCT sc.import_id, sc.date, sc.shift_code FROM shift_changes sc
+         WHERE sc.kind = 'out' AND sc.import_id IN (SELECT import_id FROM x WHERE import_id IS NOT NULL)`,
+      )
+      .bind(idsJson),
+  ];
+}
+
+function leaveCtx(ctxR: D1Result, outR: D1Result) {
+  const ctx = new Map(rows<LeaveCtxRow>(ctxR).map((r) => [r.employee_id, r]));
+  const outsByImport = new Map<number, LeaveOut[]>();
+  for (const o of rows<LeaveOutRow>(outR)) outsByImport.set(o.import_id, [...(outsByImport.get(o.import_id) ?? []), o]);
+  return {
+    since: (id: number) => ctx.get(id)?.since ?? null,
+    outs: (id: number): LeaveOut[] => {
+      const imp = ctx.get(id)?.import_id;
+      return imp == null ? [] : (outsByImport.get(imp) ?? []);
+    },
+  };
+}
+
+/**
+ * pending_overtime_decisions[]-д leave_date_default нэмнэ (imports.ts commit — бичсэний дараа дуудна, тэгвэл
+ * overtime-decisions-ийн default-той ЯГ ижил өгөгдлөөр тооцно).
+ */
+export async function withLeaveDefaults<T extends { employee_id: number }>(
+  db: D1Database,
+  pending: readonly T[],
+  today: IsoDate = ubToday(),
+): Promise<Array<T & { leave_date_default: IsoDate }>> {
+  if (!pending.length) return [];
+  const ids = JSON.stringify(pending.map((p) => p.employee_id));
+  const [ctxR, outR, empR, staysR] = await db.batch([
+    ...leaveCtxStatements(db, ids),
+    db.prepare('SELECT id, shift_code FROM employees WHERE id IN (SELECT value FROM json_each(?1))').bind(ids),
+    db
+      .prepare(`SELECT ${STAY_COLS} FROM stays WHERE employee_id IN (SELECT value FROM json_each(?1)) AND date BETWEEN ?2 AND ?3`)
+      .bind(ids, today, addDays(today, RANGE_AFTER)),
+  ]);
+  const lc = leaveCtx(ctxR, outR);
+  const shift = new Map(rows<{ id: number; shift_code: string | null }>(empR).map((e) => [e.id, e.shift_code]));
+  const staysBy = groupStays(rows<StayDay>(staysR));
+  return pending.map((p) => ({
+    ...p,
+    leave_date_default: leaveDateDefault({
+      outs: lc.outs(p.employee_id),
+      shift_code: shift.get(p.employee_id) ?? null,
+      stays: staysBy.get(p.employee_id) ?? [],
+      today,
+    }),
+  }));
 }
 
 /**
  * Сунгах / буух шийдвэр (шийдвэрийн өдөр = ubToday()). Ажилтан өнөөдөр эсвэл өчигдөр кемпт (R, R1–R3) байх ёстой —
  * эс бөгөөс бүх хүсэлт 400. extend: planOvertimeDecision (өнөөдөр «ээлж солилцоо», R/D1 «автомат») + shift_changes
- * 'overtime' (дараагийн импорт дахин асууна). leave: D1 = overtimeLeaveDay (сунгалтын төлөвлөсөн явах өдрийг хадгална,
- * байхгүй бол маргааш) + shift_changes 'out'. Апп-ын шийдвэр тул shift_changes.import_id = NULL.
+ * 'overtime' (дараагийн импорт дахин асууна). leave: D1 = decisions[].date эсвэл leaveDateDefault (импортын
+ * төлөвлөсөн явах өдөр → overtimeLeaveDay) + shift_changes 'out' тэр өдрөөр; D1-ээс хойших автомат R-ийг хасна,
+ * гараар зассан өдрийг дарахгүй (guardManual). Апп-ын шийдвэр тул shift_changes.import_id = NULL.
  */
 async function overtimeDecisions(db: D1Database, body: Partial<OvertimeDecisionsRequest>) {
   const device = deviceOf(body);
@@ -101,20 +212,27 @@ async function overtimeDecisions(db: D1Database, body: Partial<OvertimeDecisions
   const decisions = parseDecisions(body.decisions, today);
   const ids = JSON.stringify(decisions.map((d) => d.employee_id));
   const yesterday = addDays(today, -1);
-  // until ≤ today+35 < RANGE_AFTER → сунгалтын бүх өдөр (+ D1) уншсан хүрээнд (гараар зассан өдрийг харна)
-  const [schedR, empR, staysR, idR] = await db.batch([
+  const [schedR, empR, idR, ctxR, outR] = await db.batch([
     db.prepare('SELECT * FROM shift_schedule ORDER BY anchor_in_date'),
     db.prepare('SELECT id, surname, name, shift_code FROM employees WHERE id IN (SELECT value FROM json_each(?1))').bind(ids),
-    db
-      .prepare(`SELECT ${STAY_COLS} FROM stays WHERE employee_id IN (SELECT value FROM json_each(?1)) AND date BETWEEN ?2 AND ?3`)
-      .bind(ids, addDays(today, -RANGE_BEFORE), addDays(today, RANGE_AFTER)),
     db.prepare(`SELECT ${NEXT_ID_SQL('shift_changes')} AS id`),
+    ...leaveCtxStatements(db, ids),
   ]);
   const schedules = rows<ShiftScheduleRow>(schedR);
   const emps = new Map(rows<Pick<EmployeeRow, 'id' | 'surname' | 'name' | 'shift_code'>>(empR).map((e) => [e.id, e]));
   const missing = decisions.filter((d) => !emps.has(d.employee_id)).map((d) => d.employee_id);
   if (missing.length) throw invalid(`Ажилтан олдсонгүй: ${missing.map((id) => `#${id}`).join(', ')}.`);
-  const staysBy = groupStays(rows<StayDay>(staysR));
+  const lc = leaveCtx(ctxR, outR);
+  decisions.forEach((d, i) => d.date && checkLeaveDate(d.date, lc.since(d.employee_id), i));
+
+  // until/date ≤ today+35 < RANGE_AFTER → сунгалт/D1-ийн бүх өдөр уншсан хүрээнд (гараар зассан өдрийг харна).
+  // Явах огноо өнгөрсөнд байж болно → доод хязгаарыг түүний өмнөх өдөр хүртэл (өрөөг өмнөх өдрөөс авна).
+  const lo = [addDays(today, -RANGE_BEFORE), ...decisions.flatMap((d) => (d.date ? [addDays(d.date, -1)] : []))].sort()[0];
+  const { results: stayRows } = await db
+    .prepare(`SELECT ${STAY_COLS} FROM stays WHERE employee_id IN (SELECT value FROM json_each(?1)) AND date BETWEEN ?2 AND ?3`)
+    .bind(ids, lo, addDays(today, RANGE_AFTER))
+    .all<StayDay>();
+  const staysBy = groupStays(stayRows);
   const notOnsite = decisions.filter(
     (d) => !(staysBy.get(d.employee_id) ?? []).some((s) => (s.date === today || s.date === yesterday) && isOnsiteCode(s.code)),
   );
@@ -131,7 +249,11 @@ async function overtimeDecisions(db: D1Database, body: Partial<OvertimeDecisions
   const events: Array<{ id: number; date: IsoDate; kind: 'overtime' | 'out'; employee_id: number; shift_code: string | null; note: string; import_id: null }> = [];
   for (const d of decisions) {
     const stays = staysBy.get(d.employee_id) ?? [];
-    const date = d.decision === 'leave' ? overtimeLeaveDay(stays, today) : today;
+    const emp = emps.get(d.employee_id)!;
+    const date =
+      d.decision === 'leave'
+        ? (d.date ?? leaveDateDefault({ outs: lc.outs(d.employee_id), shift_code: emp.shift_code, stays, today }))
+        : today;
     // шийдвэрийн өдөр «ээлж солилцоо», бөглөсөн R / төлөвлөсөн D1 «автомат»; гараар зассан өдрийг дарахгүй, тоолно
     const plan = planOvertimeDecision(stays, { decision: d.decision, date, until: d.until, schedules, source: SHIFT_CHANGE_SOURCE });
     skipped += plan.skipped.length;
@@ -141,7 +263,7 @@ async function overtimeDecisions(db: D1Database, body: Partial<OvertimeDecisions
       date,
       kind: d.decision === 'extend' ? 'overtime' : 'out',
       employee_id: d.employee_id,
-      shift_code: emps.get(d.employee_id)!.shift_code,
+      shift_code: emp.shift_code,
       note: d.decision === 'extend' ? 'OVERTIME' : 'D1',
       import_id: null,
     });

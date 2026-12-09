@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lookupToken, matchesSearch, parseSearch, searchRank } from './employees';
+import { lookupToken, matchesFilters, matchesSearch, parseSearch, searchRank } from './employees';
 import { latestRow } from './stays';
 import { groupOccupants } from './rooms';
 
@@ -86,5 +86,29 @@ describe('туслахууд', () => {
     const m = groupOccupants([o(1, '801'), o(2, '802'), o(3, '801')]);
     expect(m.get('801')!.map((x) => x.employee_id)).toEqual([1, 3]);
     expect(m.get('802')!.length).toBe(1);
+  });
+});
+
+describe('matchesFilters (no_room / no_id / no_shift, AND)', () => {
+  const list = [
+    { id: 1, emp_code: '02103', shift_code: 'A', current_room_no: '801' },
+    { id: 2, emp_code: null, shift_code: 'A', current_room_no: null },
+    { id: 3, emp_code: '18408', shift_code: null, current_room_no: null },
+    { id: 4, emp_code: null, shift_code: null, current_room_no: '802' },
+  ];
+  const ids = (f: Parameters<typeof matchesFilters>[1]) => list.filter((e) => matchesFilters(e, f)).map((e) => e.id);
+  it('шүүлтүүргүй бол бүгд', () => expect(ids({})).toEqual([1, 2, 3, 4]));
+  it('true = NULL, false = NULL биш', () => {
+    expect(ids({ no_room: true })).toEqual([2, 3]);
+    expect(ids({ no_room: false })).toEqual([1, 4]);
+    expect(ids({ no_id: true })).toEqual([2, 4]);
+    expect(ids({ no_shift: true })).toEqual([3, 4]);
+    expect(ids({ no_shift: false })).toEqual([1, 2]);
+  });
+  it('хоорондоо AND, room_no-той хамт', () => {
+    expect(ids({ no_id: true, no_shift: true })).toEqual([4]);
+    expect(ids({ no_room: true, no_id: false })).toEqual([3]);
+    expect(ids({ room_no: '802', no_id: true })).toEqual([4]);
+    expect(ids({ room_no: '801', no_room: true })).toEqual([]);
   });
 });

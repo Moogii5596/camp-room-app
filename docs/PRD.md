@@ -183,7 +183,7 @@ Overtime: дараагийн Лхагва хүртэл R; дараагийн с�
 | Хайлтаас нуух | robots.txt + `X-Robots-Tag: noindex` |
 Хэн зассаныг **төхөөрөмжийн нэрээр** (тохиргоонд) тэмдэглэнэ.
 
-## §5. Өгөгдлийн загвар (D1) — 9 хүснэгт
+## §5. Өгөгдлийн загвар (D1) — 10 хүснэгт
 Гол нь `stays` (ажилтан × өдөр) ба `change_log`. Өрөө солих = тухайн огнооноос хойших `stays.room_no`-г өөрчлөх (өмнөх өдрүүд хадгалагдана).
 
 | Хүснэгт | Талбар | Тайлбар |
@@ -192,6 +192,7 @@ Overtime: дараагийн Лхагва хүртэл R; дараагийн с�
 | employees | id (PK), emp_code (TEXT, null), raw_id, surname, name, job_position, shift_code (null=ээлжгүй), phone, department, active | Тааруулах: тэггүй ID → овог+нэр |
 | shift_codes | code (PK), label, kind, has_schedule, fixed_room, active | A,B,C,D,NEW,W,S,BUS,Z (+N) |
 | shift_schedule | shift_code (PK), anchor_in_date, cycle_days (28), onsite_days (14) | |
+| driver_types | code (PK), label, room_no, name_base, active | §3 «Автобусны жолооч»: УБ → 912, Баянхонгор → 913 (seed). Ээлж солилцооны дараа төрөл тус бүрийн жолоочийн тоо асууна; нэр «name_base 1, 2, …» |
 | stays | employee_id+date (PK), room_no (null), raw_room, code, source (импорт/ээлж солилцоо/гараар/автомат), planned | Хоосон өдөр = мөр байхгүй |
 | stay_codes | code (PK), label, breakfast, lunch, dinner, bed_night | §2.2 |
 | shift_changes | id, date, kind (in/out/overtime), employee_id, shift_code, note, import_id | |

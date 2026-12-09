@@ -8,7 +8,7 @@ import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { api, errorMessage, useDevice } from '@/api';
-import { ConflictList, DiffList, SummaryBar, unresolvedRows } from '@/components/admin/import-preview';
+import { ConflictList, DiffList, ShiftCodeChoices, SummaryBar, unresolvedRows } from '@/components/admin/import-preview';
 import { DriversStep, OvertimeStep } from '@/components/admin/import-followup';
 import { decisionsLabel, toResolutions, type Decisions, type RowDecision } from '@/components/admin/decisions';
 import { AdminBack } from '@/components/admin/nav';
@@ -45,6 +45,8 @@ export default function ImportScreen() {
   const [dryError, setDryError] = useState<string | null>(null);
   const [decisions, setDecisions] = useState<Decisions>({});
   const [dirty, setDirty] = useState(false);
+  /** Ээлж солилцоо: employee_id → true = ээлжийн кодыг солих (анхдагч хэвээр) */
+  const [shiftApply, setShiftApply] = useState<Record<number, boolean>>({});
   const [done, setDone] = useState<ImportCommitResponse | null>(null);
 
   const reset = () => {
@@ -55,6 +57,7 @@ export default function ImportScreen() {
     setDryError(null);
     setDecisions({});
     setDirty(false);
+    setShiftApply({});
     setDone(null);
     setMonth('');
   };
@@ -126,13 +129,17 @@ export default function ImportScreen() {
       title: 'Импортыг хадгалах уу?',
       message: `${KIND_LABEL[file.kind]} «${file.file_name}»\nШинэ ${s.added} · өөрчлөгдсөн ${s.changed} · өөрчлөлтгүй ${s.unchanged}${
         Object.keys(decisions).length ? `\nШийдвэр: ${decisionsLabel(decisions)}` : ''
-      }\nДараа нь түүхээс бүхэлд нь буцааж болно.`,
+      }${(current.shift_code_changes ?? []).length ? `\nЭэлжийн код: ${Object.values(shiftApply).filter(Boolean).length} солих, бусад хэвээр` : ''}\nДараа нь түүхээс бүхэлд нь буцааж болно.`,
       confirmText: 'Хадгалах',
     });
     if (!ok) return;
-    const res = await run(() => api('POST /api/import/commit', { body: { ...dryRunBody(file), device, resolutions: toResolutions(decisions) } }), {
-      success: 'Импорт хадгалагдлаа',
-    });
+    const choices = file.kind === 'shiftchange' ? (current.shift_code_changes ?? []).map((c) => ({ employee_id: c.employee_id, apply: !!shiftApply[c.employee_id] })) : [];
+    const res = await run(
+      () => api('POST /api/import/commit', { body: { ...dryRunBody(file), device, resolutions: toResolutions(decisions), ...(choices.length ? { shift_code_choices: choices } : {}) } }),
+      {
+        success: 'Импорт хадгалагдлаа',
+      },
+    );
     if (res) setDone(res);
   };
 
@@ -219,6 +226,14 @@ export default function ImportScreen() {
 
           <ConflictList file={file} res={base} decisions={decisions} onChange={changeDecision} />
 
+          {file.kind === 'shiftchange' ? (
+            <ShiftCodeChoices
+              changes={current.shift_code_changes ?? []}
+              apply={shiftApply}
+              onChange={(id, v) => setShiftApply((x) => ({ ...x, [id]: v }))}
+            />
+          ) : null}
+
           <Card style={styles.card}>
             {dirty ? (
               <>
@@ -252,7 +267,7 @@ export default function ImportScreen() {
               Импорт хадгалагдлаа ✓
             </ThemedText>
             <ThemedText type="small">
-              {KIND_LABEL[file.kind]} «{file.file_name}» · шинэ {done.added} · өөрчлөгдсөн {done.changed} · алгассан {done.skipped}
+              {KIND_LABEL[file.kind]} «{file.file_name}» · шинэ {done.added} · өөрчлөгдсөн {done.changed} · алгассан {done.skipped} · ээлжийн код солигдсон {done.shift_codes_changed ?? 0}
             </ThemedText>
             <View style={styles.row}>
               <Button variant="secondary" title="Түүхэд харах" onPress={() => router.push({ pathname: '/history', params: { import_id: String(done.import_id) } })} />

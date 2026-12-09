@@ -26,16 +26,18 @@ export function OvertimeStep({ pending, onDone }: { pending: ImportCommitRespons
   const [choice, setChoice] = useState<Record<number, Decision>>({});
   const [done, setDone] = useState(false);
   const all = pending.every((p) => choice[p.employee_id]);
-  const badUntil = pending.some((p) => {
-    const u = choice[p.employee_id]?.until;
-    return u !== undefined && u !== '' && !isIsoDateString(u);
+  const badDate = pending.some((p) => {
+    const d = choice[p.employee_id];
+    const v = d?.decision === 'extend' ? d.until : d?.date;
+    return v !== undefined && v !== '' && !isIsoDateString(v);
   });
   const set = (id: number, d: Decision) => setChoice((c) => ({ ...c, [id]: d }));
 
   const save = async () => {
     const decisions = pending.map((p) => {
       const d = choice[p.employee_id];
-      return d.decision === 'extend' && d.until ? { employee_id: p.employee_id, decision: d.decision, until: d.until } : { employee_id: p.employee_id, decision: d.decision };
+      if (d.decision === 'extend') return d.until ? { employee_id: p.employee_id, decision: d.decision, until: d.until } : { employee_id: p.employee_id, decision: d.decision };
+      return d.date ? { employee_id: p.employee_id, decision: d.decision, date: d.date } : { employee_id: p.employee_id, decision: d.decision };
     });
     const res = await run(() => api('POST /api/import/overtime-decisions', { body: { device, decisions } }), { success: 'Сунгалтын шийдвэр хадгалагдлаа' });
     if (res) {
@@ -62,7 +64,7 @@ export function OvertimeStep({ pending, onDone }: { pending: ImportCommitRespons
             </ThemedText>
             <View style={styles.chips}>
               <Chip label="Дахин сунгах" selected={d?.decision === 'extend'} onPress={() => set(p.employee_id, { employee_id: p.employee_id, decision: 'extend' })} disabled={done} />
-              <Chip label="Буух (D1)" selected={d?.decision === 'leave'} onPress={() => set(p.employee_id, { employee_id: p.employee_id, decision: 'leave' })} disabled={done} />
+              <Chip label="Буух (D1)" selected={d?.decision === 'leave'} onPress={() => set(p.employee_id, { employee_id: p.employee_id, decision: 'leave', date: p.leave_date_default })} disabled={done} />
             </View>
             {d?.decision === 'extend' && !done ? (
               <TextField
@@ -71,6 +73,15 @@ export function OvertimeStep({ pending, onDone }: { pending: ImportCommitRespons
                 onChangeText={(v) => set(p.employee_id, { ...d, until: v.trim() || undefined })}
                 placeholder="YYYY-MM-DD"
                 error={d.until && !isIsoDateString(d.until) ? 'Огноо YYYY-MM-DD' : null}
+              />
+            ) : null}
+            {d?.decision === 'leave' && !done ? (
+              <TextField
+                label="Явах өдөр (D1; хоосон = серверийн анхдагч)"
+                value={d.date ?? ''}
+                onChangeText={(v) => set(p.employee_id, { ...d, date: v.trim() || undefined })}
+                placeholder="YYYY-MM-DD"
+                error={d.date && !isIsoDateString(d.date) ? 'Огноо YYYY-MM-DD' : null}
               />
             ) : null}
           </View>
@@ -82,7 +93,7 @@ export function OvertimeStep({ pending, onDone }: { pending: ImportCommitRespons
             Хадгалсан ✓
           </ThemedText>
         ) : (
-          <Button title="Шийдвэр хадгалах" onPress={save} loading={busy} disabled={!all || badUntil} />
+          <Button title="Шийдвэр хадгалах" onPress={save} loading={busy} disabled={!all || badDate} />
         )}
       </View>
     </Card>

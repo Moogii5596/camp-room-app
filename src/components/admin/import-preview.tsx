@@ -376,3 +376,48 @@ const styles = StyleSheet.create({
   days: { flexDirection: 'row', flexWrap: 'wrap', borderTopWidth: 1, paddingTop: Spacing.one, marginTop: Spacing.one },
   day: { width: 120 },
 });
+
+/**
+ * Ээлж солилцоо: байгаа ажилтны ээлжийн код файлд өөр (PRD §2.9, хэрэглэгч 2026-12-09) — ажилтан бүрээр
+ * «солих / хэвээр» (анхдагч хэвээр) → `ImportCommitRequest.shift_code_choices`.
+ */
+export function ShiftCodeChoices({
+  changes,
+  apply,
+  onChange,
+}: {
+  changes: ImportDryRunResponse['shift_code_changes'];
+  apply: Record<number, boolean>;
+  onChange: (employee_id: number, apply: boolean) => void;
+}) {
+  const [shown, setShown] = useState(PAGE);
+  if (!changes.length) return null;
+  const n = changes.filter((c) => apply[c.employee_id]).length;
+  return (
+    <Card style={styles.block}>
+      <ThemedText type="smallBold">Ээлжийн код зөрсөн ажилтан ({changes.length})</ThemedText>
+      <ThemedText type="small" themeColor="textSecondary">
+        Файлд ээлж нь одоогийнхоос өөр. Анхдагчаар хэвээр үлдэнэ; солих бол «Солих» сонгоно. Ирэх/явах өдрүүд файлаар бичигдэнэ. Солих: {n}
+      </ThemedText>
+      <View style={styles.chips}>
+        <Chip label="Бүгдийг солих" onPress={() => changes.forEach((c) => onChange(c.employee_id, true))} />
+        <Chip label="Бүгдийг хэвээр" onPress={() => changes.forEach((c) => onChange(c.employee_id, false))} />
+      </View>
+      {changes.slice(0, shown).map((c) => (
+        <View key={c.employee_id} style={styles.rowHead}>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <ThemedText type="small" numberOfLines={1} style={{ fontWeight: '600' }}>
+              {c.label}
+            </ThemedText>
+            <ThemedText type="small" themeColor="textSecondary">
+              {c.old ?? 'ээлжгүй'} → {c.new} · мөр {c.src_rows.join(', ')}
+            </ThemedText>
+          </View>
+          <Chip label="Хэвээр" selected={!apply[c.employee_id]} onPress={() => onChange(c.employee_id, false)} />
+          <Chip label="Солих" selected={!!apply[c.employee_id]} onPress={() => onChange(c.employee_id, true)} />
+        </View>
+      ))}
+      {changes.length > shown ? <Button variant="secondary" small title={`Цааш (${changes.length - shown})`} onPress={() => setShown((x) => x + PAGE)} /> : null}
+    </Card>
+  );
+}

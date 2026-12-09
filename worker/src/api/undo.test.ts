@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findConflicts, planUndo, toStayValue, type CurrentState, type UndoTarget } from './undo';
+import { dependentConflicts, dependentProbes, findConflicts, planUndo, toStayValue, type CurrentState, type UndoTarget } from './undo';
 import { mainRoom } from './reports';
 import { ubRangeUtc } from './history';
 
@@ -112,5 +112,28 @@ describe('reports / history helpers', () => {
 
   it('ubRangeUtc: УБ өдөр = UTC-ийн өмнөх 16:00', () => {
     expect(ubRangeUtc('2026-11-01', '2026-11-30')).toEqual({ lo: '2026-10-31T16:00:00.000Z', hi: '2026-11-30T16:00:00.000Z' });
+  });
+});
+
+describe('dependentConflicts', () => {
+  it('үүсгэсэн мөрийн хойших засвар → зөрчил', () => {
+    const plan = planUndo([
+      row({ action: 'employee.create', employee_id: 4, new_value: '{}' }),
+      row({ action: 'shift_codes.insert', row_key: 'X', new_value: '{}' }),
+      row({ action: 'stay_codes.insert', row_key: 'R9', new_value: '{}' }),
+    ]);
+    expect(dependentProbes(plan)).toEqual([{ e: 4 }, { rk: 'X', t: 'shift_codes' }]);
+    expect(plan.deleteRows).toEqual([{ table: 'stay_codes', key: 'R9', ids: [plan.done[2]] }]);
+    const c = dependentConflicts(plan, [null, { device: 'd', at: 't', action: 'shift_codes.update' }]);
+    expect(c).toEqual([
+      {
+        room_no: 'X',
+        field: 'shift_codes.active',
+        server_value: 'хойно засагдсан (shift_codes.update)',
+        your_value: '0',
+        server_updated_at: 't',
+        server_device: 'd',
+      },
+    ]);
   });
 });

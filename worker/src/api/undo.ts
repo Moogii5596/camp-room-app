@@ -50,14 +50,14 @@ export interface UndoPlan {
   /** Үүсгэсэн мөрийг идэвхгүй болгох (active = 0) */
   deactivate: Array<{ table: 'employees' | 'rooms' | 'shift_codes' | 'driver_types'; key: string }>;
   /** Үүсгэсэн мөрийг устгах (stay_codes — ашиглагдаагүй бол; shift_schedule) */
-  deleteRows: Array<{ table: 'stay_codes' | 'shift_schedule'; key: string }>;
+  deleteRows: Array<{ table: 'stay_codes' | 'shift_schedule'; key: string; ids: number[] }>;
   deleteShiftChanges: number[];
   /** Өгөгдөлгүй мөр (import.commit) — зөвхөн undone болгоно */
   markers: UndoTarget[];
   /** undone=1 болгох change_log id (алгассанаас бусад бүгд) */
   done: number[];
   /** Танихгүй action — буцаахгүй, undone болгохгүй */
-  skipped: UndoTarget[];
+  skipped: Array<UndoTarget & { reason?: string }>;
 }
 
 const SOURCES: readonly StaySource[] = ['импорт', 'ээлж солилцоо', 'гараар', 'автомат'];
@@ -135,7 +135,9 @@ export function planUndo(rows: readonly UndoTarget[]): UndoPlan {
     } else if (verb === 'insert' && r.row_key != null && (table === 'rooms' || table === 'shift_codes' || table === 'driver_types')) {
       if (once(`${table}|${r.row_key}`)) plan.deactivate.push({ table, key: r.row_key });
     } else if (verb === 'insert' && r.row_key != null && (table === 'stay_codes' || table === 'shift_schedule')) {
-      if (once(`${table}|${r.row_key}`)) plan.deleteRows.push({ table, key: r.row_key });
+      const ex = plan.deleteRows.find((d) => d.table === table && d.key === r.row_key);
+      if (ex) ex.ids.push(r.id);
+      else plan.deleteRows.push({ table, key: r.row_key, ids: [r.id] });
     } else if (r.action === 'shift_changes.insert' && r.row_key != null && /^\d+$/.test(r.row_key)) {
       plan.deleteShiftChanges.push(Number(r.row_key));
     } else ok = false;
@@ -188,5 +190,32 @@ export function findConflicts(plan: UndoPlan, cur: CurrentState): Array<Conflict
       probe: f.table === 'employees' ? { e: Number(f.key) } : { rk: f.key },
     });
   }
+  return out;
+}
+
+// ── Хойших хамаарал (үүсгэсэн мөрийг идэвхгүй болгохоос өмнө) ──
+
+/** Үүсгэсэн мөр бүрийн probe: ажилтан → e; бусад → rk + t (action-ийн хүснэгтийн угтвар) */
+export const dependentProbes = (plan: UndoPlan) =>
+  plan.deactivate.map((d) => (d.table === 'employees' ? { e: Number(d.key) } : { rk: d.key, t: d.table }));
+
+/** Хойно (буцаагдаагүй) өөр засвар орсон үүсгэсэн мөр → ConflictItem. hits[i] = probes[i]-ийн сүүлийн мөр эсвэл null. */
+export function dependentConflicts(
+  plan: UndoPlan,
+  hits: ReadonlyArray<{ device: string | null; at: string; action: string } | null>,
+): ConflictItem[] {
+  const out: ConflictItem[] = [];
+  plan.deactivate.forEach((d, i) => {
+    const h = hits[i];
+    if (!h) return;
+    out.push({
+      ...(d.table === 'employees' ? { employee_id: Number(d.key) } : { room_no: d.key }),
+      field: d.table === 'employees' ? 'active' : `${d.table}.active`,
+      server_value: `хойно засагдсан (${h.action})`,
+      your_value: '0',
+      server_updated_at: h.at,
+      server_device: h.device,
+    });
+  });
   return out;
 }

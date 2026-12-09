@@ -7,7 +7,16 @@ import { addDays } from '../../../src/domain/schedule';
 import { all, employeeLabel, first } from './data';
 import { ConflictError, deviceOf, invalid, notFound, optBool, q, reqInt } from './http';
 import type { RouteDef } from './router';
-import { findConflicts, KEYED_TABLES, planUndo, text, type CurrentState, type UndoTarget } from './undo';
+import {
+  dependentConflicts,
+  dependentProbes,
+  findConflicts,
+  KEYED_TABLES,
+  planUndo,
+  text,
+  type CurrentState,
+  type UndoTarget,
+} from './undo';
 import { chunkJson, stayLogValue, Tx, type LogEntry, type StayWrite } from './write';
 
 const rows = <T>(r: D1Result) => r.results as unknown as T[];
@@ -95,34 +104,58 @@ class UndoTx extends Tx {
 }
 
 const MAX_CONFLICTS = 200;
+const SELECT_TARGET = 'SELECT id, action, employee_id, field, old_value, new_value, date, row_key FROM change_log';
+
+/** Импортын бүх мөр. Хойно буцаагдаагүй өөр импорт байвал хориглоно (хойших импорт энэ импортын мөрүүд дээр тулгуурласан). */
+async function loadImport(db: D1Database, import_id: number): Promise<{ targets: UndoTarget[]; undoOf: string }> {
+  const [impR, rowsR, newerR] = await db.batch([
+    db.prepare('SELECT id FROM imports WHERE id = ?1').bind(import_id),
+    db.prepare(`${SELECT_TARGET} WHERE import_id = ?1 AND undone = 0 AND action <> 'undo' ORDER BY id`).bind(import_id),
+    db
+      .prepare(
+        `SELECT i.id, i.file_name FROM imports AS i WHERE i.id > ?1
+           AND NOT EXISTS (SELECT 1 FROM change_log AS c WHERE c.action = 'undo' AND c.undo_of = 'import:' || i.id)
+         ORDER BY i.id DESC LIMIT 1`,
+      )
+      .bind(import_id),
+  ]);
+  if (!rows(impR).length) throw notFound('Импорт олдсонгүй.');
+  const targets = rows<UndoTarget>(rowsR);
+  if (!targets.length) throw invalid('Энэ импорт аль хэдийн буцаагдсан (буцаах мөр алга).');
+  const newer = rows<{ id: number; file_name: string }>(newerR)[0];
+  if (newer)
+    throw invalid(`Хойно хийсэн импорт #${newer.id} («${newer.file_name}») буцаагдаагүй байна — эхлээд түүнийг буцаана уу.`, {
+      newer_import_id: newer.id,
+    });
+  return { targets, undoOf: `import:${import_id}` };
+}
 
 async function loadTargets(db: D1Database, body: UndoRequest): Promise<{ targets: UndoTarget[]; undoOf: string }> {
   const hasChange = body.change_id !== undefined && body.change_id !== null;
   const hasImport = body.import_id !== undefined && body.import_id !== null;
   if (hasChange === hasImport) throw invalid('change_id эсвэл import_id-ийн яг нэгийг өгнө.');
-  const SELECT = 'SELECT id, action, employee_id, field, old_value, new_value, date, row_key FROM change_log';
-  if (hasChange) {
-    const id = reqInt(body.change_id, 'change_id', 1);
-    const row = await first<ChangeLogRow>(db, 'SELECT * FROM change_log WHERE id = ?1', id);
-    if (!row) throw notFound('Түүхийн мөр олдсонгүй.');
-    if (row.action === 'undo') throw invalid('Буцаалтыг буцаах боломжгүй.');
-    if (row.undone) throw invalid('Энэ засвар аль хэдийн буцаагдсан.');
-    const op = row.op_id ?? `legacy:${row.id}`;
-    const targets = row.op_id
-      ? await all<UndoTarget>(db, `${SELECT} WHERE op_id = ?1 AND undone = 0 AND action <> 'undo' ORDER BY id`, op)
-      : [row];
-    return { targets, undoOf: op };
-  }
-  const import_id = reqInt(body.import_id, 'import_id', 1);
-  const [impR, rowsR] = await db.batch([
-    db.prepare('SELECT id FROM imports WHERE id = ?1').bind(import_id),
-    db.prepare(`${SELECT} WHERE import_id = ?1 AND undone = 0 AND action <> 'undo' ORDER BY id`).bind(import_id),
-  ]);
-  if (!rows(impR).length) throw notFound('Импорт олдсонгүй.');
-  const targets = rows<UndoTarget>(rowsR);
-  if (!targets.length) throw invalid('Энэ импорт аль хэдийн буцаагдсан (буцаах мөр алга).');
-  return { targets, undoOf: `import:${import_id}` };
+  if (hasImport) return loadImport(db, reqInt(body.import_id, 'import_id', 1));
+  const id = reqInt(body.change_id, 'change_id', 1);
+  const row = await first<ChangeLogRow & { is_commit: number }>(
+    db,
+    `SELECT c.*, (c.import_id IS NOT NULL AND c.op_id IS NOT NULL AND EXISTS (
+       SELECT 1 FROM change_log AS x WHERE x.op_id = c.op_id AND x.action = 'import.commit')) AS is_commit
+     FROM change_log AS c WHERE c.id = ?1`,
+    id,
+  );
+  if (!row) throw notFound('Түүхийн мөр олдсонгүй.');
+  if (row.action === 'undo') throw invalid('Буцаалтыг буцаах боломжгүй.');
+  if (row.undone) throw invalid('Энэ засвар аль хэдийн буцаагдсан.');
+  // Импортын commit үйлдлийн мөр → бүхэл импортыг буцаана (/api/imports-д undone харагдана)
+  if (row.is_commit && row.import_id != null) return loadImport(db, row.import_id);
+  const op = row.op_id ?? `legacy:${row.id}`;
+  const targets = row.op_id
+    ? await all<UndoTarget>(db, `${SELECT_TARGET} WHERE op_id = ?1 AND undone = 0 AND action <> 'undo' ORDER BY id`, op)
+    : [row];
+  return { targets, undoOf: op };
 }
+
+const pkOf = (table: string) => (table === 'employees' ? 'id' : KEYED_TABLES[table as keyof typeof KEYED_TABLES].pk);
 
 async function undo(db: D1Database, body: UndoRequest): Promise<UndoResponse> {
   const force = optBool(body.force, 'force') ?? false;
@@ -131,8 +164,9 @@ async function undo(db: D1Database, body: UndoRequest): Promise<UndoResponse> {
   const plan = planUndo(targets);
   if (!plan.done.length)
     throw invalid('Буцаах боломжтой өөрчлөлт алга.', { skipped: plan.skipped.map((s) => ({ id: s.id, action: s.action })) });
+  const maxId = Math.max(...targets.map((t) => t.id));
 
-  // ── Одоогийн төлөв (нэг batch) ──
+  // ── Одоогийн төлөв + хойших хамаарал + ашиглагдаж буй өдрийн код (нэг batch) ──
   const stmts: D1PreparedStatement[] = [];
   const kinds: string[] = [];
   for (const chunk of chunkJson(plan.stays.map((s) => ({ e: s.employee_id, d: s.date })))) {
@@ -144,50 +178,105 @@ async function undo(db: D1Database, body: UndoRequest): Promise<UndoResponse> {
     kinds.push('stays');
   }
   const keysBy = new Map<string, Set<string>>();
-  for (const f of plan.fields) keysBy.set(f.table, (keysBy.get(f.table) ?? new Set()).add(f.key));
+  const addKey = (t: string, k: string) => keysBy.set(t, (keysBy.get(t) ?? new Set()).add(k));
+  for (const f of plan.fields) addKey(f.table, f.key);
+  for (const d of plan.deactivate) addKey(d.table, d.key);
+  const stayCodeDeletes = plan.deleteRows.filter((d) => d.table === 'stay_codes');
+  for (const d of stayCodeDeletes) addKey('stay_codes', d.key);
   for (const [table, keys] of keysBy) {
-    const pk = table === 'employees' ? 'id' : KEYED_TABLES[table as keyof typeof KEYED_TABLES].pk;
-    stmts.push(db.prepare(`SELECT * FROM ${table} WHERE ${pk} IN (SELECT value FROM json_each(?1))`).bind(JSON.stringify([...keys])));
+    stmts.push(db.prepare(`SELECT * FROM ${table} WHERE ${pkOf(table)} IN (SELECT value FROM json_each(?1))`).bind(JSON.stringify([...keys])));
     kinds.push(table);
   }
+  if (stayCodeDeletes.length) {
+    stmts.push(
+      db
+        .prepare('SELECT DISTINCT code FROM stays WHERE code IN (SELECT value FROM json_each(?1))')
+        .bind(JSON.stringify(stayCodeDeletes.map((d) => d.key))),
+    );
+    kinds.push('#used');
+  }
+  // Үүсгэсэн мөр бүрийн хойших (энэ буцаалтад ороогүй, буцаагдаагүй) засвар — нэг query
+  const probes = dependentProbes(plan);
+  if (probes.length) {
+    stmts.push(
+      db
+        .prepare(
+          `SELECT j.key AS k, c.device, c.at, c.action FROM json_each(?1) AS j
+           LEFT JOIN change_log AS c ON c.id = (
+             SELECT c2.id FROM change_log AS c2 WHERE c2.id > ?2 AND c2.undone = 0 AND c2.action <> 'undo' AND (
+               (j.value->>'e' IS NOT NULL AND c2.employee_id = j.value->>'e')
+               OR (j.value->>'rk' IS NOT NULL AND c2.row_key = j.value->>'rk' AND c2.action LIKE (j.value->>'t') || '.%'))
+             ORDER BY c2.id DESC LIMIT 1)`,
+        )
+        .bind(JSON.stringify(probes), maxId),
+    );
+    kinds.push('#deps');
+  }
   const cur: CurrentState = { stays: new Map(), rows: new Map() };
+  const used = new Set<string>();
+  const deps: Array<{ device: string | null; at: string; action: string } | null> = probes.map(() => null);
   if (stmts.length) {
     const res = await db.batch(stmts);
     res.forEach((r, i) => {
-      const table = kinds[i];
-      if (table === 'stays') {
+      const kind = kinds[i];
+      if (kind === 'stays') {
         for (const s of rows<StayRow>(r)) cur.stays.set(`${s.employee_id}|${s.date}`, { ...stayLogValue(s), updated_at: s.updated_at });
+      } else if (kind === '#used') {
+        for (const u of rows<{ code: string }>(r)) used.add(u.code);
+      } else if (kind === '#deps') {
+        for (const d of rows<{ k: number; device: string | null; at: string | null; action: string | null }>(r))
+          if (d.action) deps[Number(d.k)] = { device: d.device, at: d.at ?? '', action: d.action };
       } else {
-        const pk = table === 'employees' ? 'id' : KEYED_TABLES[table as keyof typeof KEYED_TABLES].pk;
-        for (const row of rows<Record<string, unknown> & { updated_at: string }>(r)) cur.rows.set(`${table}|${String(row[pk])}`, row);
+        const pk = pkOf(kind);
+        for (const row of rows<Record<string, unknown> & { updated_at: string }>(r)) cur.rows.set(`${kind}|${String(row[pk])}`, row);
       }
     });
   }
 
-  // ── Зөрчил (хойно өөр засвар орсон) ──
+  // ── Зөрчил: хойно өөрчлөгдсөн утга, хойно засагдсан үүсгэсэн мөр, ашиглагдаж буй өдрийн код ──
   const conflicts = findConflicts(plan, cur);
-  if (conflicts.length && !force) {
+  const extra: ConflictItem[] = dependentConflicts(plan, deps);
+  const inUse = stayCodeDeletes.filter((d) => used.has(d.key));
+  for (const d of inUse)
+    extra.push({
+      room_no: d.key,
+      field: 'stay_codes.code',
+      server_value: 'ашиглагдаж байна',
+      your_value: null,
+      server_updated_at: text(cur.rows.get(`stay_codes|${d.key}`)?.updated_at) ?? '',
+      server_device: null,
+    });
+  if ((conflicts.length || extra.length) && !force) {
     const list = conflicts.slice(0, MAX_CONFLICTS);
-    const maxId = Math.max(...targets.map((t) => t.id));
-    const probes = await all<{ k: number; device: string | null; at: string | null }>(
-      db,
-      `SELECT j.key AS k, c.device, c.at FROM json_each(?1) AS j
-       LEFT JOIN change_log AS c ON c.id = (
-         SELECT c2.id FROM change_log AS c2 WHERE c2.id > ?2 AND (
-           (j.value->>'e' IS NOT NULL AND c2.employee_id = j.value->>'e'
-             AND (j.value->>'d' IS NULL OR c2.date = j.value->>'d' OR c2.field = 'stays'))
-           OR (j.value->>'rk' IS NOT NULL AND c2.row_key = j.value->>'rk'))
-         ORDER BY c2.id DESC LIMIT 1)`,
-      JSON.stringify(list.map((c) => c.probe)),
-      maxId,
-    );
-    const byK = new Map(probes.map((p) => [Number(p.k), p]));
+    const found = list.length
+      ? await all<{ k: number; device: string | null; at: string | null }>(
+          db,
+          `SELECT j.key AS k, c.device, c.at FROM json_each(?1) AS j
+           LEFT JOIN change_log AS c ON c.id = (
+             SELECT c2.id FROM change_log AS c2 WHERE c2.id > ?2 AND (
+               (j.value->>'e' IS NOT NULL AND c2.employee_id = j.value->>'e'
+                 AND (j.value->>'d' IS NULL OR c2.date = j.value->>'d' OR c2.field = 'stays'))
+               OR (j.value->>'rk' IS NOT NULL AND c2.row_key = j.value->>'rk'))
+             ORDER BY c2.id DESC LIMIT 1)`,
+          JSON.stringify(list.map((c) => c.probe)),
+          maxId,
+        )
+      : [];
+    const byK = new Map(found.map((p) => [Number(p.k), p]));
     const items: ConflictItem[] = list.map(({ probe: _probe, ...c }, i) => ({
       ...c,
       server_device: byK.get(i)?.device ?? null,
       server_updated_at: c.server_updated_at || byK.get(i)?.at || '',
     }));
-    throw new ConflictError(items, 'Буцаах мөрийг хойно өөр засвар өөрчилсөн байна.');
+    throw new ConflictError([...items, ...extra].slice(0, MAX_CONFLICTS), 'Буцаах мөрийг хойно өөр засвар өөрчилсөн байна.');
+  }
+  // force: ашиглагдаж буй өдрийн кодыг устгахгүй, undone болгохгүй (шалтгаантай алгасна)
+  if (inUse.length) {
+    const skipIds = new Set(inUse.flatMap((d) => d.ids));
+    plan.deleteRows = plan.deleteRows.filter((d) => !inUse.includes(d));
+    plan.done = plan.done.filter((id) => !skipIds.has(id));
+    plan.skipped.push(...targets.filter((t) => skipIds.has(t.id)).map((t) => ({ ...t, reason: 'stay_code_in_use' })));
+    if (!plan.done.length) throw invalid('Өдрийн код ашиглагдаж байгаа тул буцаах боломжгүй.', { skipped: inUse.map((d) => d.key) });
   }
 
   // ── Бичилт ──
@@ -205,8 +294,12 @@ async function undo(db: D1Database, body: UndoRequest): Promise<UndoResponse> {
     if (!row) continue; // мөр устсан (force) — сэргээх зүйлгүй
     const now = text(row[f.field]);
     if (now === f.restore) continue;
-    const pk = f.table === 'employees' ? 'id' : KEYED_TABLES[f.table].pk;
-    tx.sql(`UPDATE ${f.table} SET ${f.field} = ?1, updated_at = ?2 WHERE ${pk} = ?3`, f.restore, tx.now, f.table === 'employees' ? Number(f.key) : f.key);
+    tx.sql(
+      `UPDATE ${f.table} SET ${f.field} = ?1, updated_at = ?2 WHERE ${pkOf(f.table)} = ?3`,
+      f.restore,
+      tx.now,
+      f.table === 'employees' ? Number(f.key) : f.key,
+    );
     logs.push({
       action: 'undo',
       ...(f.table === 'employees' ? { employee_id: Number(f.key) } : { row_key: f.key }),
@@ -215,28 +308,34 @@ async function undo(db: D1Database, body: UndoRequest): Promise<UndoResponse> {
       new_value: f.restore,
     });
   }
-  const deact = new Map<string, string[]>();
-  for (const d of plan.deactivate) deact.set(d.table, [...(deact.get(d.table) ?? []), d.key]);
-  for (const [table, keys] of deact) {
-    const pk = table === 'employees' ? 'id' : KEYED_TABLES[table as keyof typeof KEYED_TABLES].pk;
+  // Үүсгэсэн мөр → active = 0 (одоо идэвхтэй мөрийг л; лог-д бодит өмнөх утга)
+  const deact = new Map<string, Array<{ key: string; prev: string | null }>>();
+  for (const d of plan.deactivate) {
+    const row = cur.rows.get(`${d.table}|${d.key}`);
+    const prev = text(row?.active);
+    if (!row || prev === '0') continue;
+    deact.set(d.table, [...(deact.get(d.table) ?? []), { key: d.key, prev }]);
+  }
+  for (const [table, list] of deact) {
     tx.sql(
-      `UPDATE ${table} SET active = 0, updated_at = ?1 WHERE ${pk} IN (SELECT value FROM json_each(?2))`,
+      `UPDATE ${table} SET active = 0, updated_at = ?1 WHERE ${pkOf(table)} IN (SELECT value FROM json_each(?2))`,
       tx.now,
-      JSON.stringify(table === 'employees' ? keys.map(Number) : keys),
+      JSON.stringify(list.map((x) => (table === 'employees' ? Number(x.key) : x.key))),
     );
-    for (const key of keys)
+    for (const { key, prev } of list)
       logs.push({
         action: 'undo',
         ...(table === 'employees' ? { employee_id: Number(key) } : { row_key: key }),
         field: table === 'employees' ? 'active' : `${table}.active`,
-        old_value: '1',
+        old_value: prev,
         new_value: '0',
       });
   }
   for (const d of plan.deleteRows) {
-    if (d.table === 'stay_codes')
-      tx.sql('DELETE FROM stay_codes WHERE code = ?1 AND NOT EXISTS (SELECT 1 FROM stays WHERE code = ?1)', d.key);
-    else tx.sql('DELETE FROM shift_schedule WHERE shift_code = ?1', d.key);
+    if (d.table === 'stay_codes') {
+      if (!cur.rows.has(`stay_codes|${d.key}`)) continue;
+      tx.sql('DELETE FROM stay_codes WHERE code = ?1', d.key);
+    } else tx.sql('DELETE FROM shift_schedule WHERE shift_code = ?1', d.key);
     logs.push({ action: 'undo', row_key: d.key, field: `${d.table}.delete`, old_value: null, new_value: null });
   }
   if (plan.deleteShiftChanges.length) {
@@ -254,8 +353,13 @@ async function undo(db: D1Database, body: UndoRequest): Promise<UndoResponse> {
     logs.push({ action: 'undo', field: 'noop', old_value: null, new_value: null });
   tx.log(...logs);
   const { change_ids, updated_at } = await tx.commit();
-  const res: UndoResponse & { skipped?: Array<{ id: number; action: string }> } = { ok: true, change_ids, updated_at, reverted: plan.done.length };
-  if (plan.skipped.length) res.skipped = plan.skipped.map((s) => ({ id: s.id, action: s.action }));
+  const res: UndoResponse & { skipped?: Array<{ id: number; action: string; reason: string }> } = {
+    ok: true,
+    change_ids,
+    updated_at,
+    reverted: plan.done.length,
+  };
+  if (plan.skipped.length) res.skipped = plan.skipped.map((s) => ({ id: s.id, action: s.action, reason: s.reason ?? 'unknown_action' }));
   return res;
 }
 

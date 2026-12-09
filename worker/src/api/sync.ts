@@ -1,5 +1,12 @@
 // A04-3: POST /api/sync (PRD §6 #14) — офлайн дарааллыг дарааллаар нь дотоод router-ээр оруулна; op бүр тусдаа
 // (нэг нь 409 бол бусад үргэлжилнэ). Зөвхөн SyncOp-ийн 6 зам; импорт офлайн ✖.
+//
+// Клиентийн гэрээ:
+//  - Нэг хүсэлтэд ≤10 op илгээнэ (D1 free: 50 query / хүсэлт; op бүр хэд хэдэн query). 10-аас хойших op бичигдэхгүй,
+//    status 'error', error.code 'rate_limited', details.retry = true → дараагийн хүсэлтээр дахин илгээнэ.
+//  - Бөөн ирэлт/явалт (arrivals/departures) хэсэгчлэн амжилттай бол status 'conflict': conflict.conflicts = зөвхөн
+//    зөрчилтэй ажилтнууд (employee_id), result.results = зөрчилгүй ажилтнууд (бичигдсэн + бусад шалтгаанаар унасан).
+//    Клиент зөвхөн conflicts-д байгаа ажилтнуудыг (хэрэглэгч шийдсэний дараа) дахин илгээнэ.
 import type {
   ApiErrorBody,
   BulkMovementResponse,
@@ -16,6 +23,8 @@ import type { RouteDef } from './router';
 import type { Env } from '../index';
 
 const MAX_OPS = 200;
+/** Нэг хүсэлтэд боловсруулах дээд op (D1 query-ийн хязгаар) */
+export const OPS_PER_REQUEST = 10;
 
 /** SyncOp-ийн зам → :id параметртэй эсэх */
 const ALLOWED: Record<string, boolean> = {
@@ -30,10 +39,10 @@ const ALLOWED: Record<string, boolean> = {
 const MOVEMENT = new Set(['POST /api/stays/arrivals', 'POST /api/stays/departures']);
 
 type OpError = ApiErrorBody['error'];
-const err = (op_id: string, message: string, code: OpError['code'] = 'validation'): SyncOpResult => ({
+const err = (op_id: string, message: string, code: OpError['code'] = 'validation', details?: Record<string, unknown>): SyncOpResult => ({
   op_id,
   status: 'error',
-  error: { code, message },
+  error: { code, message, ...(details ? { details } : {}) },
 });
 
 /** Бөөн ирэлт/явалтын 200 хариу дахь results[].reason='conflict' → ConflictBody (офлайн дараалал анзаарна) */
@@ -79,6 +88,10 @@ async function sync(db: D1Database, env: Env, body: SyncRequest): Promise<SyncRe
   const results: SyncOpResult[] = [];
   for (const [i, op] of body.ops.entries()) {
     const op_id = typeof op?.op_id === 'string' && op.op_id ? op.op_id.slice(0, 100) : `#${i}`;
+    if (i >= OPS_PER_REQUEST) {
+      results.push(err(op_id, 'Дараагийн хүсэлтээр илгээнэ үү.', 'rate_limited', { retry: true }));
+      continue;
+    }
     if (!op || typeof op !== 'object') {
       results.push(err(op_id, `ops[${i}] буруу.`));
       continue;
@@ -112,7 +125,12 @@ async function sync(db: D1Database, env: Env, body: SyncRequest): Promise<SyncRe
       results.push({ op_id, status: 'conflict', conflict: json as unknown as ConflictBody });
     } else if (res.ok && json) {
       const conflict = MOVEMENT.has(route) ? await movementConflict(db, withDevice, json as unknown as BulkMovementResponse) : null;
-      results.push({ op_id, status: conflict ? 'conflict' : 'ok', ...(conflict ? { conflict } : {}), result: json as unknown as WriteResult });
+      if (conflict) {
+        // result = зөрчилгүй ажилтнууд; зөрчилтэй нь зөвхөн conflict.conflicts-д
+        const mv = json as unknown as BulkMovementResponse;
+        const result = { ...mv, results: (mv.results ?? []).filter((r) => !(!r.ok && r.reason === 'conflict')) };
+        results.push({ op_id, status: 'conflict', conflict, result });
+      } else results.push({ op_id, status: 'ok', result: json as unknown as WriteResult });
     } else {
       const e = (json as ApiErrorBody | null)?.error;
       results.push({ op_id, status: 'error', error: e ?? { code: 'internal', message: `HTTP ${res.status}` } });

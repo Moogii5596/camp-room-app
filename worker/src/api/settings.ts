@@ -129,7 +129,7 @@ async function putSchedule(db: D1Database, rawCode: string, body: UpdateShiftSch
       if (plan.ops.length) recomputed++;
       writes.push(...stayOpsToWrites(id, plan.ops));
     }
-    tx.stays(writes, 'bulk', 'stays.recompute');
+    tx.stays(writes, 'bulk', 'stays.recompute', true);
   }
   const res = await result(tx, cur?.updated_at ?? new Date().toISOString());
   return recompute ? { ...res, recomputed, skipped_days } : res;

@@ -82,7 +82,8 @@ export function useApi<R extends AnyRoute>(route: R, args: ApiArgs<R> | null = {
   // Синк/сүлжээ өөрчлөгдөхөд хуучирсан (stale) эсвэл давхарласан (pending) датаг шинэчилнэ
   const sync = useSyncState();
   const cur = store && store.key === key ? store : undefined;
-  const needsRefresh = !!cur && (cur.stale || cur.pending);
+  // Кэшгүй офлайн алдаа (OfflineCacheMissError) ч сүлжээ сэргэхэд автоматаар дахин татна
+  const needsRefresh = (!!cur && (cur.stale || cur.pending)) || (!cur && !!error);
   const signal = `${sync.online}|${sync.syncing}|${sync.lastSyncAt}|${sync.pendingCount}`;
   const lastSignal = useRef(signal);
   // Зөрчил шийдэгдэхэд (жнь «Миний утгаар» илгээсэн) серверийн дата өөрчлөгдсөн байж болно

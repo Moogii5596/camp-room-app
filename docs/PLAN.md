@@ -41,7 +41,7 @@ A04-1: `src/domain/types/api.ts` — бүх endpoint, DTO, 409 `ConflictBody`, `
 | A05-1 | UI бүрхүүл: навигаци, API клиент (mock), confirm/toast | `src/app/_layout`, `src/api`, `src/components` | 1 | A04-1 | L2 Frontend | — |
 | A06-1 | Ээлж солилцооны файл уншигч ба дүрэм (PRD §8 хэрэглэгчтэй тулгасны дараа) | `src/domain/shiftchange` | 1 | A02-1 | A00 | ✔ web-д нэгтгэсэн (2382235). lucid-brown сонгосон + засвар: import/schedule-ийг дахин ашиглана, darwin-оос огноо/утас/толгойн alias. 293=140+135+18, 289 ID + 4 нэр, ирцтэй зөрүү 0. Гэрээ: `ambiguous_name`, `candidates`, `choose_employee` (Worker/UI-д A06-2/A05) |
 | A07-1 | Excel тайлан бичигч (одоогийн загвар, 3 хуудас) | `src/domain/report` | 1 | A02-1 | A00 | ✔ web-д нэгтгэсэн (3bcec20). A09-0: 3 хуудас, A–AK эхтэй 100%, өдрийн нийт томьёо эхтэй 0 зөрүү (TOTAL 6850) |
-| A08-1 | PWA manifest, Service Worker, суулгах заавар | `public`, `src/offline` | 1 | A01-1 | L3 Офлайн+Тест | — |
+| A08-1 | PWA manifest, Service Worker, суулгах заавар | `public`, `src/offline` | 1 | A01-1 | L3 Офлайн+Тест | ▶ шалгалтад. manifest/sw.js/icons, `+html.tsx`, `src/offline` (бүртгэл, суулгах helper, `InstallGuide`) + тест; wrangler dev+Playwright: SW controls, офлайн `/` ба гүн зам кэшээс ✔. `InstallGuide`/`registerServiceWorker` холбох → A05 |
 | A02-3 | Импорт: dry-run, зөрүү, зөрчил, баталгаажуулах, бичих | `worker/api/import` | 2 | A02-2, A03-1 | L1 Backend | — |
 | A04-2 | Endpoint: өрөө, ажилтан, stays, ирэлт / явалт (бөөнөөр), өрөө солих | `worker/api` | 2 | A04-1, A03 | L1 Backend | — |
 | A04-3 | Endpoint: түүх, undo, тохиргоо, тайлан, зэрэг засварын шалгалт | `worker/api` | 2 | A04-1, A02-3 | L1 Backend | — |
@@ -71,6 +71,7 @@ A04-1: `src/domain/types/api.ts` — бүх endpoint, DTO, 409 `ConflictBody`, `
   - `xlsx` — вэбд ажиллана (цэвэр JS).
   - `expo-glass-effect`, `expo-symbols`, `expo-device`, `expo-web-browser` — export алдаагүй; ажиллагааг UI үед шалгана.
 
+- 2026-12-09 (A08-1): **SW кэш:** `public/sw.js` (VERSION-оор кэш нэр) — install-д shell (/, manifest, icons) precache; `/_expo/static/*`, `/assets/*` cache-first; навигаци network-first → офлайнд кэшэлсэн хуудас / `/` (SPA); `/api/*` ба GET биш хүсэлтийг **хэзээ ч кэшлэхгүй** (дата → IndexedDB, A08-2); шинэчлэл `SKIP_WAITING` мессежээр (UI «Шинэчлэх»). Бүртгэл `src/app/+html.tsx`-ийн inline script-ээр (bundle-аас өмнө, metro :8081 дээр алгасна); `registerServiceWorker()` тэр бүртгэлийг дахин ашиглана. Шинэ release-д shell өөрчлөгдвөл `VERSION`-ийг нэмнэ. `public/assets` ✖ (Metro-ийн нөөцлөгдсөн зам) → icons `public/icons/`.
 - 2026-12-09 (A00-int): A06-1 — lucid-brown сонгосон: PRD §2.9-ийг stays түвшинд бүрэн (гараар хамгаалалт, жолооч/сунгалтын асуулт, ирцтэй зөрүү 0) гүйцэтгэсэн; darwin зөвхөн заалт буцааж, Лхагвыг хатуу бичсэн, жолоочгүй.
 
 ## Нээлттэй / хэрэглэгчээс асуух

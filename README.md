@@ -150,12 +150,12 @@ Dashboard → zone `gobiverse.website` → **Security** → **Settings** → «B
 ### 9. Нөөцлөлт
 **D1 Time Travel** — автомат, үнэгүй; Free plan-д сүүлийн **7 хоног**ийн аль ч минут руу сэргээнэ (Paid 30 хоног; developers.cloudflare.com/d1/reference/time-travel, 2026-12-09-нд шалгасан).
 ```powershell
-npx wrangler d1 time-travel info camp-room-app
+npx wrangler d1 time-travel info camp-room-app -c worker/wrangler.toml
 ```
 → одоогийн bookmark-ийг харуулна (зөвхөн уншина).
 - ⚠ **Restore** (`npx wrangler d1 time-travel restore camp-room-app --timestamp=<RFC3339>`) нь бүх DB-г тэр мөч рүү буцаана — тэр хойших засвар алга болно. Зөвхөн хэрэглэгч шийдэж, эхлээд export хийж байж. Restore гаралтын «previous bookmark»-ийг тэмдэглэ (буцаах боломж).
 
-**Сар бүрийн export** (7 хоногоос урт хадгалалт; хурдан засвартай үед 7 хоног тутам):
+⚠ **Сар бүрийн export** (`--remote`, гэхдээ remote DB-д зөвхөн уншина — өөрчлөхгүй; 7 хоногоос урт хадгалалт; хурдан засвартай үед 7 хоног тутам):
 ```powershell
 npx wrangler d1 export camp-room-app --remote -c worker/wrangler.toml --output E:\MoogiiDev\camp-backups\backup-2026-12.sql
 ```

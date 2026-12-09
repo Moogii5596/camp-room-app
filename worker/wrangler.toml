@@ -4,7 +4,7 @@ compatibility_date = "2026-11-01"
 
 # Custom Domain (README «Байршуулалт» алхам 7, ⚠ хэрэглэгчийн зөвшөөрөлтэй). Доорх 5 мөрийг идэвхжүүлж дахин deploy.
 # ЗААВАЛ энд (бусад [хүснэгт]-ийн өмнө) байна — TOML-д [[routes]]-ийн дараах түлхүүр routes-д орж алдаа өгнө.
-# workers_dev/preview_urls = false → *.workers.dev болон version URL-ээр нээгдэхгүй, зөвхөн camp.gobiverse.website.
+# Тайлбар: доорх хоёр false утга нь *.workers.dev болон version URL-ийг хааж, зөвхөн camp.gobiverse.website үлдээнэ.
 # workers_dev = false
 # preview_urls = false
 #

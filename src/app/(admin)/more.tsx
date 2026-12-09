@@ -1,6 +1,7 @@
 /**
- * «Бусад»: төхөөрөмжийн нэр (change_log.device), гарах. Импорт/түүх/тохиргоо дэлгэц → A05-4.
+ * «Бусад»: цэс (импорт, түүх, тохиргоо — тус бүр тусдаа файл), төхөөрөмжийн нэр (change_log.device), гарах.
  */
+import { router } from 'expo-router';
 import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
@@ -14,6 +15,12 @@ import { TextField } from '@/components/ui/text-field';
 import { Spacing } from '@/constants/theme';
 import { getSyncState } from '@/offline/offline-client';
 import { InstallGuide } from '@/offline/InstallGuide';
+
+const MENU = [
+  { href: '/import', title: 'Импорт', hint: 'Ирц эсвэл ээлж солилцооны Excel файл оруулах' },
+  { href: '/history', title: 'Өөрчлөлтийн түүх', hint: 'Хэн, хэзээ, юуг өөрчилсөн · буцаах' },
+  { href: '/settings', title: 'Тохиргоо', hint: 'Өрөө, өдрийн код, ээлж, хуваарь, жолооч' },
+] as const;
 
 export default function MoreScreen() {
   const device = useDevice();
@@ -38,13 +45,24 @@ export default function MoreScreen() {
           />
         </View>
       </Card>
+      <View style={styles.menu}>
+        {MENU.map((m) => (
+          <Card key={m.href} onPress={() => router.push(m.href)} accessibilityLabel={m.title}>
+            <View style={styles.menuRow}>
+              <View style={{ flex: 1 }}>
+                <ThemedText type="smallBold">{m.title}</ThemedText>
+                <ThemedText type="small" themeColor="textSecondary">
+                  {m.hint}
+                </ThemedText>
+              </View>
+              <ThemedText type="default" themeColor="textSecondary">
+                ›
+              </ThemedText>
+            </View>
+          </Card>
+        ))}
+      </View>
       <InstallGuide showOnDesktop />
-      <Card>
-        <ThemedText type="smallBold">Импорт, түүх, тохиргоо</ThemedText>
-        <ThemedText type="small" themeColor="textSecondary">
-          Удахгүй нэмэгдэнэ.
-        </ThemedText>
-      </Card>
       {API_MOCK ? (
         <Card>
           <ThemedText type="smallBold">Mock горим</ThemedText>
@@ -72,4 +90,6 @@ export default function MoreScreen() {
 
 const styles = StyleSheet.create({
   actions: { flexDirection: 'row', justifyContent: 'flex-end', marginTop: Spacing.two },
+  menu: { gap: Spacing.two },
+  menuRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
 });

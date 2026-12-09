@@ -39,7 +39,7 @@ A04-1: `src/domain/types/api.ts` — бүх endpoint, DTO, 409 `ConflictBody`, `
 | A03-1 | Хуваарь, автомат бөглөлт, явалтаар хасах (+тест) | `src/domain/schedule` | 1 | A02-1 | — |
 | A03-2 | Хоол / ор хоног, дүүргэлт (хос ээлж), өрөө санал болгох, overtime, жолооч | `src/domain/rules` | 1 | A02-1 | — |
 | A05-1 | UI бүрхүүл: навигаци, API клиент (mock), confirm/toast | `src/app/_layout`, `src/api`, `src/components` | 1 | A04-1 | — |
-| A06-1 | Ээлж солилцооны файл уншигч ба дүрэм (PRD §8 хэрэглэгчтэй тулгасны дараа) | `src/domain/shiftchange` | 1 | A02-1 | — |
+| A06-1 | Ээлж солилцооны файл уншигч ба дүрэм (PRD §8 хэрэглэгчтэй тулгасны дараа) | `src/domain/shiftchange` | 1 | A02-1 | ▶ a06-1 (2026-12-09): reader + ID/утас/огноо хэвшүүлэх + тааруулах + §2.9 төлөвлөгөө, 20 тест бодит ShiftChange.xlsx/ирцээр (293=140+135+18; 289 ID + 4 NEW нэрээр), verify ногоон. A09 шалгах; A02-2-той ID хэвшүүлэгчийг нэгтгэх |
 | A07-1 | Excel тайлан бичигч (одоогийн загвар, 3 хуудас) | `src/domain/report` | 1 | A02-1 | — |
 | A08-1 | PWA manifest, Service Worker, суулгах заавар | `public`, `src/offline` | 1 | A01-1 | — |
 | A02-3 | Импорт: dry-run, зөрүү, зөрчил, баталгаажуулах, бичих | `worker/api/import` | 2 | A02-2, A03-1 | — |

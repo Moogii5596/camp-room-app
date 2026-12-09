@@ -36,7 +36,7 @@ A04-1: `src/domain/types/api.ts` — бүх endpoint, DTO, 409 `ConflictBody`, `
 | A04-1 | API гэрээ: замууд, request/response DTO | `src/domain/types/api.ts` | 0 | A02-1-тэй зэрэг | ✔ web-д нэгтгэсэн (a469b26). A00: verify ногоон. 37 зам; auth зам A01-2-т |
 | A01-2 | Түр нэвтрэлт, Turnstile, оролдлогын хязгаар, noindex | `worker/auth` | 1 | A01-1 | — |
 | A02-2 | Ирцийн файл уншигч, ID хэвшүүлэх, дутуу төлөв (+тест бодит файлаар) | `src/domain/import` | 1 | A02-1 | — |
-| A03-1 | Хуваарь, автомат бөглөлт, явалтаар хасах (+тест) | `src/domain/schedule` | 1 | A02-1 | — |
+| A03-1 | Хуваарь, автомат бөглөлт, явалтаар хасах (+тест) | `src/domain/schedule` | 1 | A02-1 | ✔ a03-1 салбар (A09 шалгах). `cycle` (мөчлөг, явах өдөр, nextChangeDay), `StayPlanner` (arrive/depart/extend/recomputeFuture → ops + гараарыг алгассан), `planToChangeLog`, `scheduleMismatches`. Бодит файл: давталт 580/585 таарсан (5 = ShiftChange-гүй гараар засвар), PRD §3 тоо 128/126/113/101 ✔ |
 | A03-2 | Хоол / ор хоног, дүүргэлт (хос ээлж), өрөө санал болгох, overtime, жолооч | `src/domain/rules` | 1 | A02-1 | — |
 | A05-1 | UI бүрхүүл: навигаци, API клиент (mock), confirm/toast | `src/app/_layout`, `src/api`, `src/components` | 1 | A04-1 | — |
 | A06-1 | Ээлж солилцооны файл уншигч ба дүрэм (PRD §8 хэрэглэгчтэй тулгасны дараа) | `src/domain/shiftchange` | 1 | A02-1 | — |

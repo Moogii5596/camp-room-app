@@ -102,6 +102,30 @@ describe('diffAttendance — дүрмүүд', () => {
     expect(chosen.plan.employee_patches[0].fields.map((f) => f.field)).toEqual(['surname', 'name']);
   });
 
+  it('choose_employee: өөр ажилтанд байгаа ID-г оноохгүй (§2.8), анхааруулна', () => {
+    const r = diffAttendance(base({
+      employees: [emp({ id: 1, emp_code: null }), emp({ id: 2, emp_code: null }), emp({ id: 3, emp_code: '777', surname: 'Дорж', name: 'Сүх' })],
+      rows: [row({ emp_code: '777' })],
+      resolutions: [{ src_row: 2, action: 'choose_employee', employee_id: 1 }],
+    }));
+    expect(r.conflicts).toEqual([]);
+    expect(r.plan.employee_patches.flatMap((p) => p.fields.map((f) => f.field))).not.toContain('emp_code');
+    expect(r.warnings.some((w) => w.includes('777'))).toBe(true);
+  });
+
+  it('written: анхдагчаар шийдэгдэх зөрчилтэй мөр ч бичигдэх тоонд орно; дарсан гараарх өдөр тэмдэглэгдэнэ', () => {
+    const input = base({
+      employees: [emp({})],
+      stays: [stay('2026-11-01', 'R', 'гараар')],
+      rows: [row({ days: { '2026-11-01': 'R2', '2026-11-02': 'R' } }), row({ src_row: 3, emp_code: '9', name: 'Х', room_no: '999' })],
+    });
+    const r = diffAttendance(input);
+    expect(r.summary).toMatchObject({ added: 0, changed: 0, conflicts: 2 });
+    expect(r.written).toEqual({ added: 1, changed: 1 });
+    const ow = diffAttendance({ ...input, resolutions: [{ src_row: 2, action: 'overwrite' }] });
+    expect(ow.plan.stay_writes[0].writes.map((w) => [w.date, w.overwrite_manual ?? false])).toEqual([['2026-11-01', true], ['2026-11-02', false]]);
+  });
+
   it('файлд хоосон өдөр: импорт/автоматыг устгана, ээлж солилцоог үлдээнэ; гараар → зөрчил', () => {
     const input = base({
       employees: [emp({})],

@@ -9,6 +9,13 @@ import {
   type DiffAttendanceResult,
   type DiffEmployee,
   type DiffStay,
+  cleanText,
+  empCodeKey,
+  idCellValue,
+  normalizeEmpCode,
+  normalizeRoom,
+  normalizeShiftCode,
+  normalizeStayCode,
 } from '../../../src/domain/import';
 import { addDays, isIsoDate, monthRange } from '../../../src/domain/schedule';
 import {
@@ -32,7 +39,7 @@ import type {
   ParsedShiftChangeRow,
 } from '../../../src/domain/types/api';
 import type { ImportRow, NewEmployee, ShiftCodeRow, ShiftScheduleRow } from '../../../src/domain/types/db';
-import { deviceOf, invalid, reqMonth, reqString } from './http';
+import { ConflictError, deviceOf, invalid, reqMonth, reqString } from './http';
 import type { RouteDef } from './router';
 import { chunkJson, stayLogValue, Tx, type StayWrite } from './write';
 
@@ -101,8 +108,53 @@ function shiftChangeRows(v: unknown): ParsedShiftChangeRow[] {
   });
 }
 
+type EditPatch = Extract<ImportResolution, { action: 'edit' }>['patch'];
+const PATCH_KEYS: Record<ImportFileKind, readonly string[]> = {
+  attendance: ['room_no', 'raw_room', 'shift_code', 'emp_code', 'raw_id', 'surname', 'name', 'job_position', 'days'],
+  shiftchange: ['shift_code', 'emp_code', 'raw_id', 'surname', 'name', 'job_position', 'phone', 'department', 'note', 'date', 'room_no'],
+};
+
+/** `edit` patch-ийг ирсэн мөртэй ижил хэвшүүлэлтээр (§2.4, §2.5, §2.8) шалгаж засна. Буруу → 400. */
+function normalizePatch(raw: Record<string, unknown>, kind: ImportFileKind, i: number): EditPatch {
+  const bad = (k: string, why = 'текст эсвэл тоо байна') => invalid(`resolutions[${i}].patch.${k}: ${why}.`);
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (k === 'src_row') continue;
+    if (!PATCH_KEYS[kind].includes(k)) throw bad(k, 'засах боломжгүй талбар');
+    if (k === 'days') {
+      if (!v || typeof v !== 'object' || Array.isArray(v)) throw bad(k, 'огноо → код объект байна');
+      const days: Record<string, string> = {};
+      for (const [d, c] of Object.entries(v as Record<string, unknown>)) {
+        if (!isIsoDate(d)) throw bad(k, `огноо «${d}» буруу`);
+        if (c !== null && typeof c !== 'string') throw bad(k, `${d}: код текст байна`);
+        const code = normalizeStayCode(c);
+        if (code) days[d] = code;
+      }
+      out.days = days;
+      continue;
+    }
+    if (v !== null && typeof v !== 'string' && typeof v !== 'number') throw bad(k);
+    if (k === 'room_no') {
+      const r = normalizeRoom(v);
+      if (kind === 'shiftchange' && r.raw_room != null) throw bad(k, `өрөө «${r.raw_room}» танигдсангүй`);
+      out.room_no = r.room_no;
+      if (kind === 'attendance' && !('raw_room' in raw)) out.raw_room = r.raw_room;
+    } else if (k === 'emp_code') {
+      const e = normalizeEmpCode(idCellValue(v));
+      out.emp_code = e.emp_code;
+      if (!('raw_id' in raw)) out.raw_id = e.raw_id;
+    } else if (k === 'shift_code') out.shift_code = normalizeShiftCode(v);
+    else if (k === 'date') {
+      if (!isIsoDate(v)) throw bad(k, 'огноо YYYY-MM-DD байна');
+      out.date = v;
+    } else if (k === 'surname' || k === 'name' || k === 'note') out[k] = cleanText(v) ?? '';
+    else out[k] = cleanText(v);
+  }
+  return out as EditPatch;
+}
+
 const ACTIONS = new Set(['skip', 'overwrite', 'keep', 'edit', 'add_room', 'choose_employee']);
-function resolutions(v: unknown): ImportResolution[] {
+function resolutions(v: unknown, kind: ImportFileKind): ImportResolution[] {
   if (v === undefined || v === null) return [];
   return rowsArray(v, 'resolutions').map((x, i) => {
     const r = (x ?? {}) as Record<string, unknown>;
@@ -110,7 +162,7 @@ function resolutions(v: unknown): ImportResolution[] {
     if (typeof r.action !== 'string' || !ACTIONS.has(r.action)) throw invalid(`resolutions[${i}]: action буруу.`);
     if (r.action === 'edit') {
       if (!r.patch || typeof r.patch !== 'object' || Array.isArray(r.patch)) throw invalid(`resolutions[${i}]: patch объект байна.`);
-      return { src_row, action: 'edit', patch: r.patch as Extract<ImportResolution, { action: 'edit' }>['patch'] };
+      return { src_row, action: 'edit', patch: normalizePatch(r.patch as Record<string, unknown>, kind, i) };
     }
     if (r.action === 'choose_employee') {
       if (typeof r.employee_id !== 'number' || !Number.isInteger(r.employee_id)) throw invalid(`resolutions[${i}]: employee_id заавал.`);
@@ -239,23 +291,25 @@ async function runShiftChange(db: D1Database, req: ParsedRequest, res: ImportRes
     db
       .prepare("SELECT employee_id, date FROM shift_changes WHERE kind = 'overtime' AND date >= ?1 AND date < ?2")
       .bind(dates.length ? addDays(dates[0], -OVERTIME_LOOKBACK) : '9999', dates[0] ?? '0000'),
+    db
+      .prepare('SELECT employee_id, date, kind FROM shift_changes WHERE date BETWEEN ?1 AND ?2')
+      .bind(dates[0] ?? '9999', dates[dates.length - 1] ?? '0000'),
   ]);
 
   const known = new Set(common.rooms.map((r) => r.room_no));
   const addRoomRows = new Set(res.filter((r) => r.action === 'add_room').map((r) => r.src_row));
   const new_rooms: Array<{ room_no: string; src_row: number }> = [];
   const warnings: string[] = [];
-  if (commit) {
-    rows = rows.map((r) => {
-      if (!r.room_no || known.has(r.room_no)) return r;
-      if (addRoomRows.has(r.src_row)) {
-        if (!new_rooms.some((n) => n.room_no === r.room_no)) new_rooms.push({ room_no: r.room_no, src_row: r.src_row });
-        return r;
-      }
-      warnings.push(`Мөр ${r.src_row}: өрөө ${r.room_no} жагсаалтад алга — өрөөг оноолгүй (өмнөх өрөө / өрөөгүй).`);
-      return { ...r, room_no: null };
-    });
-  }
+  rows = rows.map((r) => {
+    if (!r.room_no || known.has(r.room_no)) return r;
+    if (addRoomRows.has(r.src_row)) {
+      if (!new_rooms.some((n) => n.room_no === r.room_no)) new_rooms.push({ room_no: r.room_no, src_row: r.src_row });
+      return r;
+    }
+    if (!commit) return r; // dry-run: unknown_room зөрчлөөр харуулна
+    warnings.push(`Мөр ${r.src_row}: өрөө ${r.room_no} жагсаалтад алга — өрөөг оноолгүй (өмнөх өрөө / өрөөгүй).`);
+    return { ...r, room_no: null };
+  });
   const plan = planShiftChange({
     rows,
     employees: common.employees,
@@ -270,7 +324,39 @@ async function runShiftChange(db: D1Database, req: ParsedRequest, res: ImportRes
     chosen_employees: res.flatMap((r) => (r.action === 'choose_employee' ? [{ src_row: r.src_row, employee_id: r.employee_id }] : [])),
   });
   plan.warnings.push(...warnings);
-  return { common, plan, new_rooms, skipped: req.shiftchange.length - rows.length };
+
+  // §2.8: ID-г өөр ажилтанд байгаа бол оноохгүй (choose_employee)
+  const byCode = new Map<string, number[]>();
+  for (const e of common.employees) {
+    const k = empCodeKey(e.emp_code);
+    if (k) byCode.set(k, [...(byCode.get(k) ?? []), e.id]);
+  }
+  plan.employee_patches = plan.employee_patches.filter((p) => {
+    const k = empCodeKey(p.patch.emp_code);
+    if (k && (byCode.get(k) ?? []).some((id) => id !== p.employee_id)) {
+      plan.warnings.push(`Мөр ${p.src_row}: ID ${p.patch.emp_code} өөр ажилтанд байгаа тул оноосонгүй.`);
+      delete p.patch.emp_code;
+      delete p.patch.raw_id;
+      delete p.old.emp_code;
+      delete p.old.raw_id;
+    }
+    return Object.keys(p.patch).length > 0;
+  });
+
+  // Давтан импорт: (ажилтан, огноо, төрөл) shift_changes-д байгаа бол дахин оруулахгүй
+  const existingEv = new Set((extra[2].results as Array<{ employee_id: number; date: string; kind: string }>).map((e) => `${e.employee_id}|${e.date}|${e.kind}`));
+  plan.events = plan.events.filter((e) => e.employee_id === null || !existingEv.has(`${e.employee_id}|${e.date}|${e.kind}`));
+
+  // Бичигдэх мөрүүдээр төлөв, тоо
+  const added = new Set(plan.new_employees.flatMap((n) => n.src_rows));
+  const changed = new Set([...plan.stay_ops, ...plan.employee_patches, ...plan.events].map((x) => x.src_row).filter((r) => !added.has(r)));
+  for (const d of plan.diff) {
+    if (d.status === 'өөрчлөлтгүй' && changed.has(d.src_row)) d.status = 'өөрчлөгдсөн';
+    else if (d.status === 'өөрчлөгдсөн' && !changed.has(d.src_row)) d.status = 'өөрчлөлтгүй';
+  }
+  const count = (st: string) => plan.diff.filter((d) => d.status === st).length;
+  plan.summary = { ...plan.summary, added: count('шинэ'), changed: count('өөрчлөгдсөн'), unchanged: count('өөрчлөлтгүй'), conflicts: count('зөрчилтэй') };
+  return { common, plan, new_rooms, skipped: req.shiftchange.length - rows.length, written: { added: added.size, changed: changed.size } };
 }
 
 // ───────── Commit-ийн туслах ─────────
@@ -365,7 +451,8 @@ async function commitAttendance(db: D1Database, req: ParsedRequest, res: ImportR
   const { common, diff } = await runAttendance(db, req, res);
   const blocking = diff.conflicts.filter(isBlockingConflict);
   if (blocking.length) refuse(blocking);
-  const { plan, summary } = diff;
+  const { plan } = diff;
+  const summary = { ...diff.summary, ...diff.written };
   const import_id = common.ids.imports;
   const tx = new Tx(db, { device, source: 'import', import_id });
   insertImport(tx, import_id, req, summary);
@@ -380,11 +467,11 @@ async function commitAttendance(db: D1Database, req: ParsedRequest, res: ImportR
   });
   insertEmployees(tx, created);
   updateEmployees(tx, plan.employee_patches.flatMap((p) => p.fields.map((f) => ({ employee_id: p.employee_id, ...f }))));
-  const writes: StayWrite[] = plan.stay_writes.flatMap((w) => {
+  const writes: Array<StayWrite & { overwrite_manual?: true }> = plan.stay_writes.flatMap((w) => {
     const employee_id = w.employee_id ?? keyToId.get(w.new_key!)!;
-    return w.writes.map((d) => ({ employee_id, date: d.date, before: d.before, after: d.after }));
+    return w.writes.map((d) => ({ employee_id, date: d.date, before: d.before, after: d.after, overwrite_manual: d.overwrite_manual }));
   });
-  tx.stays(writes, 'bulk');
+  writeStays(tx, writes);
   tx.log({ action: 'import.commit', row_key: String(import_id), new_value: JSON.stringify(summaryJson(req, summary, writes.length)) });
   await tx.commit();
   return {
@@ -398,6 +485,32 @@ async function commitAttendance(db: D1Database, req: ParsedRequest, res: ImportR
   };
 }
 
+/**
+ * Stays бичилт: хэрэглэгч «дарах» гэж шийдсэн гараарх өдрөөс бусдыг guardManual-аар — уншсанаас хойш
+ * өөр төхөөрөмж гараар зассан өдрийг batch дотор ч дарахгүй.
+ */
+function writeStays(tx: Tx, writes: Array<StayWrite & { overwrite_manual?: true }>) {
+  const strip = ({ overwrite_manual: _, ...w }: StayWrite & { overwrite_manual?: true }): StayWrite => w;
+  tx.stays(writes.filter((w) => !w.overwrite_manual).map(strip), 'bulk', undefined, true);
+  tx.stays(writes.filter((w) => w.overwrite_manual).map(strip), 'bulk');
+}
+
+/** Explicit id (imports/employees/shift_changes) зэрэг импорттой давхцвал нэг удаа дахин уншиж оролдоно. */
+async function withIdRetry<T>(run: () => Promise<T>): Promise<T> {
+  const isIdRace = (e: unknown) => /UNIQUE constraint failed|PRIMARY KEY/i.test(String((e as Error)?.message ?? e));
+  try {
+    return await run();
+  } catch (e) {
+    if (!isIdRace(e)) throw e;
+  }
+  try {
+    return await run();
+  } catch (e) {
+    if (isIdRace(e)) throw new ConflictError([], 'Өөр импорт зэрэг бичигдэж байна — дахин оролдоно уу.');
+    throw e;
+  }
+}
+
 const summaryJson = (req: ParsedRequest, s: object, stay_writes: number) => ({
   file_name: req.file_name,
   file_kind: req.file_kind,
@@ -407,12 +520,12 @@ const summaryJson = (req: ParsedRequest, s: object, stay_writes: number) => ({
 });
 
 async function commitShiftChange(db: D1Database, req: ParsedRequest, res: ImportResolution[], device: string): Promise<ImportCommitResponse> {
-  const { common, plan, new_rooms, skipped } = await runShiftChange(db, req, res, true);
+  const { common, plan, new_rooms, skipped, written } = await runShiftChange(db, req, res, true);
   const blocking = plan.conflicts.filter((c) => SC_BLOCKING.has(c.kind)).map(toApiConflict);
   if (blocking.length) refuse(blocking);
   const import_id = common.ids.imports;
   const tx = new Tx(db, { device, source: 'import', import_id });
-  const summary = { ...plan.summary, skipped };
+  const summary = { ...plan.summary, ...written, skipped };
   insertImport(tx, import_id, req, summary);
   insertRooms(
     tx,
@@ -471,13 +584,15 @@ async function commitShiftChange(db: D1Database, req: ParsedRequest, res: Import
     })),
   );
 
-  const writes: StayWrite[] = plan.stay_ops.map((op) => ({
+  const overwriteRows = new Set(res.filter((r) => r.action === 'overwrite').map((r) => r.src_row));
+  const writes: Array<StayWrite & { overwrite_manual?: true }> = plan.stay_ops.map((op) => ({
     employee_id: idOf(op),
     date: op.date,
     before: op.old ? stayLogValue(op.old) : null,
     after: op.op === 'upsert' ? stayLogValue(op) : null,
+    ...(op.old?.source === 'гараар' && overwriteRows.has(op.src_row) ? { overwrite_manual: true as const } : {}),
   }));
-  tx.stays(writes, 'bulk');
+  writeStays(tx, writes);
   tx.log({ action: 'import.commit', row_key: String(import_id), new_value: JSON.stringify(summaryJson(req, summary, writes.length)) });
   await tx.commit();
   return {
@@ -520,12 +635,15 @@ export const routes: RouteDef[] = [
   {
     route: 'POST /api/import/dry-run',
     handler: async (ctx): Promise<ImportDryRunResponse> => {
-      const req = parseRequest(await ctx.body<ImportDryRunRequest>());
+      const body = await ctx.body<ImportDryRunRequest & { resolutions?: unknown }>();
+      const req = parseRequest(body);
+      // Шийдвэр ирвэл commit-той ижил замаар урьдчилан харуулна
+      const res = resolutions(body.resolutions, req.file_kind);
       if (req.file_kind === 'attendance') {
-        const { diff } = await runAttendance(ctx.db, req, []);
+        const { diff } = await runAttendance(ctx.db, req, res);
         return dryRunOf(req, diff satisfies DiffAttendanceResult);
       }
-      const { plan } = await runShiftChange(ctx.db, req, [], false);
+      const { plan } = await runShiftChange(ctx.db, req, res, false);
       return dryRunOf(req, { ...plan, conflicts: plan.conflicts.map(toApiConflict) });
     },
   },
@@ -535,8 +653,10 @@ export const routes: RouteDef[] = [
       const body = await ctx.body<ImportCommitRequest>();
       const device = deviceOf(body);
       const req = parseRequest(body);
-      const res = resolutions(body.resolutions);
-      return req.file_kind === 'attendance' ? commitAttendance(ctx.db, req, res, device) : commitShiftChange(ctx.db, req, res, device);
+      const res = resolutions(body.resolutions, req.file_kind);
+      return withIdRetry(() =>
+        req.file_kind === 'attendance' ? commitAttendance(ctx.db, req, res, device) : commitShiftChange(ctx.db, req, res, device),
+      );
     },
   },
   {

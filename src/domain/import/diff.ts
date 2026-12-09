@@ -75,7 +75,8 @@ export interface EmployeePatchPlan {
 
 export interface StayWritePlan extends DiffEmployeeRef {
   src_row: number;
-  writes: Array<{ date: IsoDate; before: DayValue | null; after: DayValue | null }>;
+  /** overwrite_manual = хэрэглэгч «дарах» гэж шийдсэн гараарх өдөр (бусад нь batch дотор ч гараархыг хамгаална) */
+  writes: Array<{ date: IsoDate; before: DayValue | null; after: DayValue | null; overwrite_manual?: true }>;
 }
 
 export interface NewRoomPlan {
@@ -99,6 +100,8 @@ export interface DiffAttendanceResult {
   conflicts: ImportConflict[];
   warnings: string[];
   summary: { rows: number; added: number; changed: number; unchanged: number; conflicts: number; skipped: number };
+  /** Commit-д бодитоор бичигдэх мөрүүд (анхдагчаар шийдэгдэх зөрчилтэй мөр ч орно) — imports / хариуны тоо */
+  written: { added: number; changed: number };
   /** Зөрчилгүй + анхдагчаар шийдэгдэх зөрчилтэй мөрүүдийн бичих төлөвлөгөө */
   plan: AttendancePlan;
 }
@@ -250,6 +253,8 @@ export function diffAttendance(input: DiffAttendanceInput): DiffAttendanceResult
   const newRoomSet = new Set<string>();
   const roomShifts = new Map<string, Set<string>>();
   const diff: ImportDiffRow[] = [];
+  const warnings: string[] = [];
+  const written = { added: 0, changed: 0 };
 
   for (const { row, ref, assign_code } of matched) {
     const src_row = row.src_row;
@@ -326,8 +331,14 @@ export function diffAttendance(input: DiffAttendanceInput): DiffAttendanceResult
       set('shift_code', row.shift_code);
       const ek = empCodeKey(row.emp_code);
       if (ek != null && (assign_code || empCodeKey(emp.emp_code) === ek)) {
-        set('emp_code', row.emp_code); // ID оноох эсвэл файлын бүтэн хэлбэр (02103)
-        set('raw_id', row.raw_id);
+        // §2.8: нэг хүн = нэг ID — өөр ажилтанд байгаа ID-г оноохгүй
+        const holder = (idx.byCode.get(ek) ?? []).find((x) => x.id !== emp.id);
+        if (holder) {
+          warnings.push(`Мөр ${src_row}: ID ${row.emp_code} өөр ажилтанд (${empLabel(empById.get(holder.id) ?? holder)}) байгаа тул ${label}-д оноосонгүй.`);
+        } else {
+          set('emp_code', row.emp_code); // ID оноох эсвэл файлын бүтэн хэлбэр (02103)
+          set('raw_id', row.raw_id);
+        }
       }
       if (fields.length) patch = { employee_id: emp.id, src_row, fields };
     }
@@ -359,12 +370,14 @@ export function diffAttendance(input: DiffAttendanceInput): DiffAttendanceResult
           continue;
         }
       }
-      writes.push({ date, before: beforeV, after });
+      writes.push(beforeV?.source === 'гараар' ? { date, before: beforeV, after, overwrite_manual: true } : { date, before: beforeV, after });
       changed_dates.push({ date, old: beforeV?.code ?? null, new: after?.code ?? null });
     }
     if (!blocking) {
       if (patch) plan.employee_patches.push(patch);
       if (writes.length && ref) plan.stay_writes.push({ ...ref, src_row, writes });
+      if (isNew) written.added++;
+      else if (patch || writes.length) written.changed++;
     }
 
     const rowConflict = blockedRows.has(src_row) || conflicts.length > before;
@@ -377,9 +390,9 @@ export function diffAttendance(input: DiffAttendanceInput): DiffAttendanceResult
     });
   }
 
-  const warnings = input.schedules
-    ? skewedRoomWarnings([...roomShifts.keys()].sort().map((room_no) => ({ room_no })), roomShifts, input.schedules)
-    : [];
+  if (input.schedules) {
+    warnings.push(...skewedRoomWarnings([...roomShifts.keys()].sort().map((room_no) => ({ room_no })), roomShifts, input.schedules));
+  }
   const count = (s: ImportDiffRow['status']) => diff.filter((d) => d.status === s).length;
   conflicts.sort((a, b) => a.src_row - b.src_row);
   return {
@@ -394,6 +407,7 @@ export function diffAttendance(input: DiffAttendanceInput): DiffAttendanceResult
       conflicts: count('зөрчилтэй'),
       skipped: input.rows.length - rows.length,
     },
+    written,
     plan,
   };
 }

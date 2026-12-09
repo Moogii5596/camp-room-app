@@ -78,6 +78,8 @@ describe('a. import totals == Excel bottom rows (622–628, cached COUNTIF value
   });
 
   it('per-row COUNTIF columns AL–AQ (where present) == parsed codes of that row', () => {
+    expect(parsed.rows).toHaveLength(619);
+    expect(excel.perRow.size).toBe(619 - 25); // not vacuous: every row with formulas is compared
     const bad: number[] = [];
     for (const row of parsed.rows) {
       const x = excel.perRow.get(row.src_row);
@@ -97,6 +99,12 @@ describe('b. meals / bed-nights per day (PRD §2.2 via seed stay_codes flags)', 
   //  2. 25 employee rows have no AL–AV formulas at all, so row 621 undercounts (R 6066 vs 6255, D1 281 vs 302).
   // Hence per-day meals are asserted against the trustworthy bottom rows × seed flags and the legend «N meal».
   const day = (date: string) => mealsFromCounts(dayCounts(counted, date), stayCodes);
+
+  it('seed stay_codes flags == PRD §2.2 table (hard-coded here, so a seed change cannot pass silently)', () => {
+    expect(Object.fromEntries(stayCodes.map((s) => [s.code, [s.breakfast, s.lunch, s.dinner, s.bed_night]]))).toEqual({
+      R: [1, 1, 1, 1], R1: [0, 0, 1, 1], R2: [0, 1, 1, 1], R3: [1, 1, 1, 1], D1: [1, 0, 0, 0], D2: [1, 1, 0, 0], D3: [1, 1, 1, 0],
+    });
+  });
 
   it('seed flags agree with the Excel legend (column E «3 meal / 2 meal / 1 meal»)', () => {
     const fromSeed = Object.fromEntries(

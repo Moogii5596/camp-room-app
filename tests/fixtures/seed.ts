@@ -83,15 +83,21 @@ export interface SeedShiftSchedule {
 
 const flag = (v: SqlValue): 0 | 1 => (v === 1 ? 1 : 0);
 
+/** Fail loudly if the seed is reformatted (e.g. `INSERT OR IGNORE`) and the tiny parser stops matching. */
+function nonEmpty<T>(table: string, rows: T[]): T[] {
+  if (rows.length === 0) throw new Error(`seed ${table}: no rows parsed from ${SEED_SQL_PATH} — parser out of date?`);
+  return rows;
+}
+
 export function seedStayCodes(): SeedStayCode[] {
-  return seedRows('stay_codes').map((r) => ({
+  return nonEmpty('stay_codes', seedRows('stay_codes')).map((r) => ({
     code: String(r.code), label: String(r.label),
     breakfast: flag(r.breakfast), lunch: flag(r.lunch), dinner: flag(r.dinner), bed_night: flag(r.bed_night),
   }));
 }
 
 export function seedShiftSchedule(): SeedShiftSchedule[] {
-  return seedRows('shift_schedule').map((r) => ({
+  return nonEmpty('shift_schedule', seedRows('shift_schedule')).map((r) => ({
     shift_code: String(r.shift_code), anchor_in_date: String(r.anchor_in_date),
     cycle_days: Number(r.cycle_days), onsite_days: Number(r.onsite_days),
     pair_code: r.pair_code == null ? null : String(r.pair_code),

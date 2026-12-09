@@ -232,7 +232,10 @@ describe('b2. occupancy (PRD §6.2 «Дүүргэлтийн дүрэм») per ni
   const nights = DATES.map((date) => {
     const byRoom = occupantsByRoom(date);
     let occupancy = 0;
-    let merged = 0; // independent: Σ over rooms, pair groups of min(in-rotation shift X, shift Y) — the shift-change exemption
+    // NOT independent of the exemption rule: mirrors nightOccupancy's classification (projectedCode R/R1 per shift) and
+    // takes min(X, Y) per pair, so occupancy (max per pair) + merged == raw on-site head count. The identity below is a
+    // conservation check (nobody lost/double-counted, rooms + roomless == bed-nights), not a check of the exemption itself.
+    let merged = 0;
     let onsiteNoRoom = 0;
     const over: string[] = [];
     const overNaive: string[] = []; // raw on-site head count > size (no exemption)
@@ -258,7 +261,7 @@ describe('b2. occupancy (PRD §6.2 «Дүүргэлтийн дүрэм») per ni
     expect(autoAdded).toEqual([]);
   });
 
-  it('per night: Σ room occupancy + on-site without room + merged shift-change pairs == bed-nights (Excel bottom rows)', () => {
+  it('per night (conservation): Σ room occupancy + on-site without room + merged shift-change pairs == bed-nights (Excel bottom rows)', () => {
     for (const n of nights) expect([n.date, n.occupancy + n.onsiteNoRoom + n.merged]).toEqual([n.date, excelDay(n.date).bed_night]);
     // shift-change exemption only on the shift-change nights present in the file: 11/04 A in (D out 11/05),
     // 11/11 C in (B out 11/12). 11/18 (D in) has no D R1 in the file (D arrivals not pre-filled) → 0.
@@ -272,6 +275,10 @@ describe('b2. occupancy (PRD §6.2 «Дүүргэлтийн дүрэм») per ni
     });
   });
 
+  // Non-shift-change nights (7/9/10/1, 736:7 on 11/19) were reproduced by an independent raw-xlsx head count (review A09-1b).
+  // 11/04 = 10 and 11/11 = 13 are REGRESSION PINS of nightOccupancy's max-per-pair rule: a literal PRD §6.2 reading (exempt
+  // only the shift leaving by D1 next morning; extended stayers still count) gives 14 / 17 (e.g. 706 on 11/04: 3 D + 4 A R1,
+  // two D stay until 11/12 → 6 people, domain 4). Open question for the user — not a confirmed expectation.
   it('over-capacity rooms per night (size 4) — real file, exempting shift-change nights', () => {
     expect(byDate((n) => n.over.length)).toEqual({
       ...Object.fromEntries(['01', '02', '03'].map((d) => [d, 7])), '04': 10,
@@ -301,7 +308,8 @@ describe('b2. occupancy (PRD §6.2 «Дүүргэлтийн дүрэм») per ni
     const rotating = (room: string) => [...(roomShifts.get(room) ?? [])].filter((c) => groups.has(c));
     const inGroup = (g: string) => fileRooms.filter((r) => !skewed.includes(r) && rotating(r).length && groups.get(rotating(r)[0]) === g);
     const both = (g: string) => inGroup(g).filter((r) => g.split('+').every((c) => roomShifts.get(r)!.has(c)));
-    // PRD's 42 / 28 = rooms that hold BOTH paired shifts; counting rooms with only one of the pair gives 50 / 30
+    // Interpretation (unconfirmed, PRD §6.2 only says «A+D 42, B+C 28 өрөө»): 42 / 28 = rooms that hold BOTH paired shifts;
+    // counting rooms with only one of the pair gives 50 / 30. Open question for the user.
     expect({ AD: both('A+D').length, BC: both('B+C').length }).toEqual({ AD: 42, BC: 28 });
     expect({ AD: inGroup('A+D').length, BC: inGroup('B+C').length }).toEqual({ AD: 50, BC: 30 });
     expect(inGroup('A+D').filter((r) => !both('A+D').includes(r)).sort()).toEqual(['101', '102', '816', '834', '902', '909', '910', '911']);
@@ -444,7 +452,8 @@ describe('d. A02-3 import pipeline (worker/api/import → D1)', () => {
   it.todo('re-import after a manual edit (source=гараар) → that day reported as conflict, not overwritten (PRD §3 rule 4)');
 });
 
-/** Measured 2026-12-09 from docs/Өрөө бүртгэл.xlsx (room:occupancy after the shift-change exemption, size 4). */
+/** Regression pins: domain output measured 2026-12-09 from docs/Өрөө бүртгэл.xlsx (room:occupancy after nightOccupancy's
+ *  max-per-pair shift-change exemption, size 4) — see the open question above the over-capacity test. */
 const OVER_04 = ['702:5', '729:5', '736:6', '740:5', '741:5', '743:5', '923:6', '924:5', '934:5', '941:6'];
 const OVER_11 = ['705:5', '706:6', '708:5', '710:7', '715:5', '736:7', '740:5', '821:5', '824:7', '927:5', '934:7', '941:5', '945:5'];
 const OVER_NAIVE_04 = 42; // A R1 + D R head count, no exemption

@@ -4,7 +4,7 @@
 // браузер ижил кодоор урьдчилсан харагдац гаргана.
 import type { ChangeSource, IsoDate, NewChangeLog, StayRow, StaySource } from '../types/db';
 import { addDays } from './dates';
-import { departureForArrival, type ShiftSchedule } from './cycle';
+import { departureForArrival, projectedCode, type ShiftSchedule } from './cycle';
 
 /** Нэг өдрийн байршил (StayRow-ийн ажилтнаас бусад талбар) */
 export type DayStay = Pick<StayRow, 'date' | 'code' | 'source' | 'planned' | 'room_no' | 'raw_room'>;
@@ -212,11 +212,19 @@ export class StayPlanner {
    */
   recomputeFuture(schedule: ShiftSchedule, today: IsoDate): this {
     const future = [...this.work.values()].filter((s) => s.date > today).sort((a, b) => (a.date < b.date ? -1 : 1));
-    for (const s of future) if (s.source === AUTO && s.code === 'R') this.work.delete(s.date);
-
     const todayRow = this.work.get(today);
+    const todayOnsite = !!todayRow && isOnsiteCode(todayRow.code);
+    const todayScheduled = projectedCode(schedule, today);
+    const inRotation = todayScheduled === 'R1' || todayScheduled === 'R';
+    // Өнөөдөр кемпт боловч хуваарийн дагуу биш (overtime / ээлжийн бусаар) бол хуваарийн явах өдөр мэдэгдэхгүй →
+    // дараалсан R-ийг хөндөхгүй (эс бол дараагийн мөчлөгийн явалт хүртэл ~3 долоо хоног буруу сунгана).
+    const keep = new Set<IsoDate>();
+    if (todayOnsite && !inRotation)
+      for (let d = addDays(today, 1); this.work.get(d)?.code === 'R'; d = addDays(d, 1)) keep.add(d);
+    for (const s of future) if (s.source === AUTO && s.code === 'R' && !keep.has(s.date)) this.work.delete(s.date);
+
     const anchors: DayStay[] = [];
-    if (todayRow && isOnsiteCode(todayRow.code)) anchors.push(todayRow);
+    if (todayOnsite && inRotation) anchors.push(todayRow!);
     for (const s of future) if (s.source !== AUTO && isArrivalCode(s.code) && this.work.has(s.date)) anchors.push(this.work.get(s.date)!);
 
     for (const a of anchors) {

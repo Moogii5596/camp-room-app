@@ -155,6 +155,14 @@ describe('recompute (тохиргоо өөрчлөгдөхөд зөвхөн ир
     expect(Object.keys(after)).toEqual(['2026-11-04', '2026-11-05', '2026-11-06', '2026-11-07', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05']);
   });
 
+  it('хуваарийн гадуурх сунгалт (overtime) хэвээр — дараагийн ээлжийн явалт хүртэл сунгахгүй', () => {
+    let before = applyOps([], planArrival([], { date: '2026-11-04', code: 'R1', source: 'ээлж солилцоо' }, A).ops);
+    before = applyOps(before, planExtension(before, { from: '2026-11-19', until: '2026-11-25', source: 'ээлж солилцоо' }).ops);
+    expect(Object.keys(codes(before)).at(-1)).toBe('2026-11-25');
+    expect(planRecompute(before, A, '2026-11-20').ops).toEqual([]);
+    expect(planRecompute(before, A, '2026-11-19').ops).toEqual([]);
+  });
+
   it('өөрчлөлтгүй бол op үүсэхгүй', () => {
     const before = applyOps([], planArrival([], { date: '2026-11-04', code: 'R1', source: 'ээлж солилцоо' }, A).ops);
     expect(planRecompute(before, A, '2026-11-08').ops).toEqual([]);

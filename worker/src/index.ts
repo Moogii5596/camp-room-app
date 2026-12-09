@@ -1,3 +1,4 @@
+import { router } from './api';
 import { type AuthEnv, ROBOTS_TXT, guardApi, handleAuthRoute, withSecurityHeaders } from './auth';
 
 export interface Env extends AuthEnv {
@@ -23,7 +24,7 @@ const route = async (request: Request, env: Env): Promise<Response> => {
     const auth = await handleAuthRoute(request, env);
     if (auth) return auth;
     if (pathname === '/api/health') return json({ ok: true, time: new Date().toISOString() });
-    return json({ error: { code: 'not_found', message: 'Олдсонгүй.' } }, 404);
+    return router.handle(request, env);
   }
   return env.ASSETS.fetch(request); // static (expo export --platform web)
 };

@@ -134,6 +134,16 @@ export interface ChangeLogRow extends Timestamped {
   old_value: string | null;
   new_value: string | null;
   import_id: number | null;
+  /** 0004: өөрчлөгдсөн мөрийн огноо (stays); бусад NULL */
+  date: IsoDate | null;
+  /** 0004: ажилтан бус мөрийн түлхүүр (room_no, shift_code, code …) */
+  row_key: string | null;
+  /** 0004: нэг үйлдэл (нэг db.batch) = нэг op_id — undo бүхлээр нь буцаана */
+  op_id: string | null;
+  /** 0004: буцаагдсан эсэх */
+  undone: Bit;
+  /** 0004: action='undo' мөрөнд буцаасан op_id эсвэл 'import:<id>' */
+  undo_of: string | null;
 }
 
 /** INSERT-д ашиглах төрөл: автомат талбарууд (id, updated_at, at) нь заавал биш. */
@@ -141,7 +151,7 @@ export type NewRow<T, Auto extends keyof T = never> = Omit<T, 'updated_at' | Aut
 export type NewEmployee = NewRow<EmployeeRow, 'id'>;
 export type NewImport = NewRow<ImportRow, 'id'>;
 export type NewShiftChange = NewRow<ShiftChangeRow, 'id'>;
-export type NewChangeLog = NewRow<ChangeLogRow, 'id' | 'at'>;
+export type NewChangeLog = NewRow<ChangeLogRow, 'id' | 'at' | 'date' | 'row_key' | 'op_id' | 'undone' | 'undo_of'>;
 
 /** Хүснэгтийн нэр → мөрийн төрөл */
 export interface DbTables {

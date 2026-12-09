@@ -248,12 +248,18 @@ export class SyncEngine {
   async resetForLogout(): Promise<void> {
     await this.init();
     await this.inflight?.catch(() => undefined);
+    this.forgetMemory();
+    await Promise.all([this.o.storage.clear('queue'), this.o.storage.clear('issues'), this.o.storage.clear('meta')]);
+    this.set({ lastSyncAt: null, error: null });
+  }
+
+  /** Санах ой дахь дараалал/зөрчлийг хаяна (хадгалалтад хүрэхгүй) — IndexedDB гацсан үед гарах замд. */
+  forgetMemory(): void {
     this.clearRetry();
     this.queue = [];
     this.issues = [];
     this.ownWrites = [];
     this.failures = 0;
-    await Promise.all([this.o.storage.clear('queue'), this.o.storage.clear('issues'), this.o.storage.clear('meta')]);
     this.set({ lastSyncAt: null, error: null });
   }
 

@@ -1,7 +1,8 @@
 // A08-2: IndexedDB хэрэгжүүлэлт (вэб/PWA). Нэг сан `camp-offline`, store бүр = StoreName (out-of-line түлхүүр).
 import { STORE_NAMES, type OfflineStorage, type StoreName } from './storage';
 
-const DB_NAME = 'camp-offline';
+export const OFFLINE_DB_NAME = 'camp-offline';
+const DB_NAME = OFFLINE_DB_NAME;
 const DB_VERSION = 1;
 
 export function hasIndexedDb(): boolean {

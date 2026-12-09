@@ -1,5 +1,5 @@
 // A08-2: апп даяарх нэг офлайн клиент (IndexedDB + ReadCache + SyncEngine). L2 апп эхлэхэд `initOffline(...)` дуудна.
-import { hasIndexedDb, IndexedDbStorage } from './idb-storage';
+import { hasIndexedDb, IndexedDbStorage, OFFLINE_DB_NAME } from './idb-storage';
 import { isQueueableRoute } from './ops';
 import { ReadCache, defaultIsOnline, type CachedResult } from './read-cache';
 import { MemoryStorage, type OfflineStorage } from './storage';
@@ -54,16 +54,39 @@ export function cachedCall<T>(path: string, loader: () => Promise<T>): Promise<C
   return getOffline().cache.call(path, loader);
 }
 
+/** IndexedDB гацвал (өөр tab `blocked` г.м.) гарах замыг хүлээлгэхгүй. */
+export const CLEAR_TIMEOUT_MS = 3000;
+
 /**
  * Гарах үед төхөөрөмж дээрх өгөгдлийг устгана: уншилтын кэш, засварын дараалал, зөрчил, meta (IndexedDB) +
  * Service Worker-ийн `pages-*` кэш (навигацийн HTML). Shell/static кэш (өгөгдөлгүй) үлдэнэ.
+ * `timeoutMs`-д дуусахгүй бол лог бичиж үргэлжилнэ: санах ойг хаяж, `camp-offline` санг fire-and-forget устгана.
  */
-export async function clearOfflineData(): Promise<void> {
+export async function clearOfflineData(timeoutMs = CLEAR_TIMEOUT_MS): Promise<void> {
   const { engine, cache } = getOffline();
-  await Promise.all([engine.resetForLogout(), cache.clear()]);
-  if (typeof caches !== 'undefined') {
-    const keys = await caches.keys();
-    await Promise.all(keys.filter((k) => k.startsWith('pages-')).map((k) => caches.delete(k)));
+  const work = (async () => {
+    await Promise.all([engine.resetForLogout(), cache.clear()]);
+    if (typeof caches !== 'undefined') {
+      const keys = await caches.keys();
+      await Promise.all(keys.filter((k) => k.startsWith('pages-')).map((k) => caches.delete(k)));
+    }
+  })();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), timeoutMs);
+  });
+  try {
+    if ((await Promise.race([work.then(() => 'done' as const), timedOut])) === 'done') return;
+  } finally {
+    clearTimeout(timer);
+  }
+  work.catch(() => undefined); // хожуу дуусах/унах нь unhandled rejection болохгүй
+  console.warn(`Офлайн өгөгдөл ${timeoutMs} мс-д цэвэрлэгдсэнгүй — санг устгаж үргэлжилнэ`);
+  engine.forgetMemory();
+  try {
+    if (typeof indexedDB !== 'undefined') indexedDB.deleteDatabase(OFFLINE_DB_NAME);
+  } catch (e) {
+    console.warn('camp-offline санг устгаж чадсангүй', e);
   }
 }
 

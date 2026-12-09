@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { hashCredentials, verifyCredentials } from './crypto';
-import { type AuthEnv, guardApi, handleAuthRoute, withSecurityHeaders } from './index';
+import { type AuthEnv, attemptKey, guardApi, handleAuthRoute, withSecurityHeaders } from './index';
 import { memoryAttemptStore } from './rateLimit';
 import { createSessionToken, verifySessionToken } from './session';
 
@@ -129,5 +129,18 @@ describe('guardApi / me / logout', () => {
 
   it('noindex толгой', () => {
     expect(withSecurityHeaders(new Response('x')).headers.get('x-robots-tag')).toBe('noindex, nofollow');
+  });
+  it('IPv6 /64-ээр тоолно, IPv4 хэвээр', () => {
+    expect(attemptKey('1.2.3.4')).toBe('1.2.3.4');
+    expect(attemptKey('2001:db8:0:1:aaaa::1')).toBe('2001:db8:0:1::/64');
+    expect(attemptKey('2001:0db8:0000:0001:ffff:ffff:ffff:ffff')).toBe('2001:db8:0:1::/64');
+    expect(attemptKey('2001:db8::1')).toBe('2001:db8:0:0::/64');
+    expect(attemptKey('::1')).toBe('0:0:0:0::/64');
+  });
+  it('Secure: localhost http-д л орхино', async () => {
+    const env = await makeEnv();
+    const out = (u: string) => handleAuthRoute(new Request(`${u}/api/auth/logout`, { method: 'POST' }), env);
+    expect((await out('http://camp.example'))!.headers.get('set-cookie')).toMatch(/; Secure$/);
+    expect((await out('http://localhost:8787'))!.headers.get('set-cookie')).not.toMatch(/Secure/);
   });
 });

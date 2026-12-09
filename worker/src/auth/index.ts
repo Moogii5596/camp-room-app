@@ -58,10 +58,28 @@ export const authError = (code: AuthErrorCode, status: number, extra: Record<str
     extra,
   );
 
+/**
+ * Оролдлогын түлхүүр. IPv6-д нэг хэрэглэгч ихэвчлэн бүтэн /64-тэй тул хаягаа сольж хязгаарыг
+ * тойрохоос сэргийлж /64 угтвараар тоолно. Prod-д `cf-connecting-ip`-г Cloudflare өөрөө тавина.
+ */
+export const attemptKey = (ip: string): string => {
+  if (!ip.includes(':')) return ip;
+  const [head, tail] = ip.toLowerCase().split('%')[0].split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail === undefined ? [] : tail ? tail.split(':') : [];
+  const groups =
+    tail === undefined ? left : [...left, ...Array<string>(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return `${groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':')}::/64`;
+};
+
 const clientIp = (request: Request) =>
   request.headers.get('cf-connecting-ip') ?? request.headers.get('x-real-ip') ?? 'unknown';
 
-const isSecure = (request: Request) => new URL(request.url).protocol === 'https:';
+/** Secure-г үндсэндээ тавина; зөвхөн local http (localhost/127.0.0.1) дээр орхино. */
+const isSecure = (request: Request) => {
+  const url = new URL(request.url);
+  return url.protocol === 'https:' || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+};
 
 const nowS = () => Math.floor(Date.now() / 1000);
 
@@ -76,9 +94,10 @@ const login = async (request: Request, env: AuthEnv, deps: AuthDeps): Promise<Re
   if (!env.AUTH_HASH || !env.SESSION_SECRET || !env.TURNSTILE_SECRET) return authError('internal', 500);
   const now = (deps.now ?? nowS)();
   const ip = clientIp(request);
+  const key = attemptKey(ip);
   const attempts = deps.attempts ?? d1AttemptStore(env.DB);
 
-  const wait = await lockedFor(attempts, ip, now);
+  const wait = await lockedFor(attempts, key, now);
   if (wait > 0) return authError('rate_limited', 429, { 'retry-after': String(wait) }, wait);
 
   let body: Partial<LoginRequest>;
@@ -100,11 +119,11 @@ const login = async (request: Request, env: AuthEnv, deps: AuthDeps): Promise<Re
   if (!(await turnstile(turnstile_token, ip === 'unknown' ? null : ip))) return authError('turnstile_failed', 403);
 
   if (!(await verifyCredentials(env.AUTH_HASH, username, password))) {
-    await attempts.recordFailure(ip, now, now - AUTH_FAILURE_WINDOW_S);
+    await attempts.recordFailure(key, now, now - AUTH_FAILURE_WINDOW_S);
     return authError('invalid_credentials', 401);
   }
 
-  await attempts.clear(ip);
+  await attempts.clear(key);
   const { token, exp } = await createSessionToken(env.SESSION_SECRET, now);
   return json({ ok: true, expires_at: new Date(exp * 1000).toISOString() } satisfies LoginResponse, 200, {
     'set-cookie': sessionCookie(token, SESSION_TTL_S, isSecure(request)),

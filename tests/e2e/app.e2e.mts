@@ -199,7 +199,7 @@ describe.skipIf(!BASE)('A09-2 E2E (wrangler dev + local D1 + Chromium)', () => {
     });
   }
 
-  it('5. reports: monthly Excel download → 3 sheets, attendance sheet 577 employee rows (6850 day codes)', async () => {
+  it('4. reports: monthly Excel download → 3 sheets, attendance sheet 577 employee rows (6850 day codes)', async () => {
     const { context, page } = await newContext();
     await page.goto(`${BASE}/reports`);
     await page.getByText('Тайлан').first().waitFor({ timeout: 30_000 });
@@ -222,7 +222,7 @@ describe.skipIf(!BASE)('A09-2 E2E (wrangler dev + local D1 + Chromium)', () => {
     await context.close();
   });
 
-  it('4. movements: D1 departure + R1 arrival on 11/15 through /movements, persisted (API GET + reload)', async () => {
+  it('5. movements: D1 departure + R1 arrival on 11/15 through /movements, persisted (API GET + reload)', async () => {
     const { context, page } = await newContext({ device: 'e2e-phone' });
     await page.goto(BASE);
     await waitBoard(page);
@@ -300,7 +300,14 @@ describe.skipIf(!BASE)('A09-2 E2E (wrangler dev + local D1 + Chromium)', () => {
     await openEdit(b, '88220002');
     await a.page.getByRole('button', { name: 'Хадгалах' }).click();
     await a.page.getByText('Хадгаллаа').waitFor({ timeout: 15_000 });
+    const conflictRes = b.page.waitForResponse(
+      (r: any) => r.request().method() === 'PATCH' && r.url().endsWith(`/api/employees/${editId}`),
+      { timeout: 15_000 },
+    );
     await b.page.getByRole('button', { name: 'Хадгалах' }).click();
+    const res409 = await conflictRes;
+    expect(res409.status()).toBe(409);
+    expect((await res409.json()).error?.code).toBe('conflict');
     const title = b.page.getByText('Өөр төхөөрөмж саяхан өөрчилсөн', { exact: true });
     await title.waitFor({ timeout: 15_000 });
     const dialog = await b.page.getByRole('alert').filter({ has: title }).innerText();
@@ -319,22 +326,118 @@ describe.skipIf(!BASE)('A09-2 E2E (wrangler dev + local D1 + Chromium)', () => {
     await b.context.close();
   });
 
-  // The offline layer (src/offline: initOffline / submitWrite / cachedCall / useSyncState) is not wired into the UI yet:
-  // src/app/_layout.tsx and src/api/use-api.ts do not call it (PLAN A08-2 «L2-д» steps 1–4).
-  it.skip('7. offline → edit → online sync [awaiting L2 offline wiring (A08-2 L2 steps)]', async () => {
+  // --- Offline (A08-2 wired by L2: initOffline in src/app/_layout.tsx, cachedCall in src/api/use-api.ts, apiWrite/submitWrite
+  // in src/api/write.ts, SyncBar/SyncSheet in src/components/sync, StaleNotice in src/components/feedback/state-view.tsx) ---
+
+  /** Offline-capable page: SW controls it (so a reload works offline) and the static bundle went through the SW once. */
+  async function swReady(page: any, path: string) {
+    await page.goto(`${BASE}${path}`);
+    await page.waitForFunction(() => navigator.serviceWorker?.controller != null, null, { timeout: 30_000 });
+    await page.reload(); // bundle/assets now fetched through the SW → cache-first copies for the offline reload
+  }
+  const syncBar = (page: any) => page.getByTestId('sync-bar');
+  const editPhone = async (page: any, phone: string) => {
+    await page.getByRole('button', { name: 'Засах' }).click();
+    const field = page.getByLabel('Утас');
+    await field.waitFor();
+    await field.fill(phone);
+    await page.getByRole('button', { name: 'Хадгалах' }).click();
+  };
+
+  it('7. offline read: board + employee loaded online, then offline reload → cached data with «Сүлжээгүй — HH:mm-ийн дата»', async () => {
+    const { context, page } = await newContext({ device: 'e2e-read' });
+    const id = editId || 1;
+    await swReady(page, `/employee/${id}`);
+    const emp = (await apiCall(page, 'GET', `/api/employees/${id}`)).employee;
+    await page.getByText(`Утас`).first().waitFor({ timeout: 30_000 });
+    await page.getByText(emp.phone).waitFor({ timeout: 30_000 });
+    await page.goto(BASE);
+    await waitBoard(page);
+    const tiles = page.getByRole('button', { name: /^Өрөө \d+, \d+\/\d+ ор, / });
+    await tiles.first().waitFor({ timeout: 30_000 });
+    const onlineTiles = await tiles.count();
+    const onlineSubtitle = await page.getByText(/^\d+\/\d+ ор дүүрсэн$/).innerText();
+
+    await context.setOffline(true);
+    await page.reload();
+    await waitBoard(page);
+    await syncBar(page).filter({ hasText: 'Сүлжээгүй' }).waitFor({ timeout: 15_000 });
+    const notice = page.getByTestId('stale-notice').first();
+    await notice.waitFor({ timeout: 15_000 });
+    expect(await notice.innerText()).toMatch(/^Сүлжээгүй — \d{2}:\d{2}-ийн дата/);
+    await tiles.first().waitFor({ timeout: 15_000 });
+    expect(await tiles.count()).toBe(onlineTiles);
+    expect(await page.getByText(/^\d+\/\d+ ор дүүрсэн$/).innerText()).toBe(onlineSubtitle);
+
+    await page.goto(`${BASE}/employee/${id}`); // offline navigation: SW shell + IndexedDB data
+    await page.getByText(emp.phone).waitFor({ timeout: 15_000 });
+    expect(await page.getByTestId('stale-notice').first().innerText()).toMatch(/^Сүлжээгүй — \d{2}:\d{2}-ийн дата/);
+
+    await context.setOffline(false);
+    await expect.poll(() => page.getByTestId('stale-notice').count(), { timeout: 15_000 }).toBe(0); // auto-refresh online
+    await expect.poll(() => syncBar(page).count(), { timeout: 15_000 }).toBe(0);
+    await context.close();
+  });
+
+  it('8. offline edit → «Дараалалд хадгаллаа», «1 засвар хүлээгдэж байна» → online → synced, pending 0, server has value', async () => {
     const { context, page } = await newContext({ device: 'e2e-offline' });
     const id = editId || 1;
-    await page.goto(`${BASE}/employee/${id}`);
+    await swReady(page, `/employee/${id}`);
     await page.getByRole('button', { name: 'Засах' }).waitFor({ timeout: 30_000 });
     await context.setOffline(true);
-    await page.getByRole('button', { name: 'Засах' }).click();
-    await page.getByLabel('Утас').fill('77330003');
-    await page.getByRole('button', { name: 'Хадгалах' }).click();
+    await syncBar(page).filter({ hasText: 'Сүлжээгүй' }).waitFor({ timeout: 15_000 });
+    await editPhone(page, '77330003');
     await page.getByText('Дараалалд хадгаллаа').waitFor({ timeout: 15_000 });
+    await syncBar(page).filter({ hasText: '1 засвар хүлээгдэж байна' }).waitFor({ timeout: 15_000 });
+    expect((await apiCall(page, 'GET', `/api/employees/${id}`)).employee.phone).not.toBe('77330003'); // not sent yet
+
+    const synced = page.waitForResponse((r: any) => r.url().endsWith('/api/sync') && r.request().method() === 'POST', { timeout: 30_000 });
     await context.setOffline(false);
-    // pending count back to 0 (header indicator) and the server has the value
-    await expect.poll(async () => (await apiCall(page, 'GET', `/api/employees/${id}`)).employee.phone, { timeout: 30_000 }).toBe('77330003');
-    await expect.poll(() => page.getByText(/Хүлээгдэж буй|дараалалд \d+/i).count(), { timeout: 30_000 }).toBe(0);
+    expect((await synced).status()).toBe(200);
+    await expect.poll(() => syncBar(page).count(), { timeout: 30_000 }).toBe(0); // pending 0, no conflicts → bar hidden
+    expect((await apiCall(page, 'GET', `/api/employees/${id}`)).employee.phone).toBe('77330003');
+    const hist = await apiCall(page, 'GET', `/api/history?employee_id=${id}&limit=50`);
+    expect(hist.items.some((x: any) => x.device === 'e2e-offline' && x.field === 'phone' && x.new_value === '77330003')).toBe(true);
     await context.close();
+  });
+
+  it('9. offline conflict: A edits offline, B edits online, A reconnects → conflict in A\'s sync sheet → «Серверийнхийг үлдээх» keeps B', async () => {
+    const a = await newContext({ device: 'e2e-A-off' });
+    const b = await newContext({ device: 'e2e-B-on' });
+    const id = editId || 1;
+    await swReady(a.page, `/employee/${id}`);
+    await a.page.getByRole('button', { name: 'Засах' }).waitFor({ timeout: 30_000 });
+    await a.context.setOffline(true);
+    await editPhone(a.page, '66440004');
+    await a.page.getByText('Дараалалд хадгаллаа').waitFor({ timeout: 15_000 });
+    await syncBar(a.page).filter({ hasText: '1 засвар хүлээгдэж байна' }).waitFor({ timeout: 15_000 });
+
+    await b.page.goto(`${BASE}/employee/${id}`);
+    await b.page.getByRole('button', { name: 'Засах' }).waitFor({ timeout: 30_000 });
+    await editPhone(b.page, '55550005');
+    await b.page.getByText('Хадгаллаа').waitFor({ timeout: 15_000 });
+
+    await a.context.setOffline(false);
+    const bar = syncBar(a.page).filter({ hasText: '1 зөрчил — харах' });
+    await bar.waitFor({ timeout: 30_000 });
+    expect(await bar.innerText()).not.toMatch(/засвар хүлээгдэж/);
+    await bar.click();
+    await a.page.getByText('Зөрчил (1)').waitFor({ timeout: 10_000 });
+    await a.page.getByText(`Ажилтны мэдээлэл · ажилтан #${id}`).waitFor();
+    await a.page.getByText(/^Сервер: «55550005» \(e2e-B-on/).waitFor();
+    await a.page.getByText('Таных: «66440004»').waitFor();
+    await a.page.getByRole('button', { name: 'Серверийнхийг үлдээх' }).click();
+    await a.page.getByText('Серверийн утга үлдлээ').waitFor({ timeout: 10_000 });
+    await a.page.getByText('Зөрчил алга').waitFor({ timeout: 10_000 });
+
+    const emp = (await apiCall(a.page, 'GET', `/api/employees/${id}`)).employee;
+    expect(emp.phone).toBe('55550005');
+    const hist = await apiCall(a.page, 'GET', `/api/history?employee_id=${id}&limit=50`);
+    expect(hist.items.some((x: any) => x.device === 'e2e-A-off')).toBe(false);
+    await a.page.getByRole('button', { name: 'Хаах' }).last().click();
+    await expect.poll(() => syncBar(a.page).count(), { timeout: 15_000 }).toBe(0);
+    await a.page.getByText('55550005').first().waitFor({ timeout: 15_000 }); // employee screen re-fetched
+    await a.context.close();
+    await b.context.close();
   });
 });

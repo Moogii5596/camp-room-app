@@ -4,6 +4,7 @@
 //   npm run test:e2e                     full run (build + fresh D1)
 //   E2E_SKIP_BUILD=1 npm run test:e2e    reuse an existing dist/ (only if it was built WITHOUT EXPO_PUBLIC_API_MOCK)
 //   E2E_KEEP=1                           keep the temp D1 dir for inspection (path is printed)
+//   E2E_PORT=8795                        wrangler dev port (default 8791) — use a free one when another run is active
 //
 // Login: if worker/.dev.vars is missing the harness writes one (random user password, AUTH_HASH single-quoted per
 // docs/LESSONS.md, Cloudflare always-pass Turnstile test secret) and remembers the password in worker/.dev.vars.e2e

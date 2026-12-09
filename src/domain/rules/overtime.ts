@@ -29,6 +29,10 @@ export interface OvertimeDecisionInput {
   until?: IsoDate;
   schedules: readonly ShiftSchedule[];
   source: StaySource;
+  /**
+   * Өрөө. undefined ЭСВЭЛ null = өмнөх өрөөндөө үлдэнэ (StayPlanner өмнөх өдрийн өрөөг авна) — сунгах/буух
+   * шийдвэр өрөөг арчихгүй (shiftchange/plan.ts-ийн `row.room_no ?? undefined`-тэй ижил). Өрөөний дугаар өгвөл тэр өрөөнд.
+   */
   room_no?: string | null;
   /** Гараар зассан өдрийг ч дарах */
   force?: boolean;
@@ -37,7 +41,8 @@ export interface OvertimeDecisionInput {
 /** Сунгах / буух шийдвэрийн stays төлөвлөгөө (нэг ажилтан). */
 export function planOvertimeDecision(stays: readonly DayStay[], input: OvertimeDecisionInput): StayPlan {
   const planner = new StayPlanner(stays);
-  const { date, source, room_no, force } = input;
+  const { date, source, force } = input;
+  const room_no = input.room_no ?? undefined;
   if (input.decision === 'leave') {
     planner.depart({ date, code: 'D1', source, room_no, force });
     return planner.result();

@@ -44,7 +44,13 @@ export function planDrivers(input: DriverPlanInput): DriverPlan {
     for (let i = 1; i <= n; i++) {
       const name = `${t.name_base} ${i}`;
       const match = input.existing
-        .filter((e) => !used.has(e.id) && (e.name === name || fullName(e) === name))
+        // Зөвхөн жолоочийн (эсвэл ээлжгүй) ажилтныг дахин ашиглана — ижил нэртэй энгийн ажилтныг биш
+        .filter(
+          (e) =>
+            !used.has(e.id) &&
+            (e.shift_code === input.busShiftCode || e.shift_code === null) &&
+            (e.name === name || fullName(e) === name),
+        )
         .sort((a, b) => b.active - a.active || a.id - b.id)[0];
       let ref: DriverRef;
       let stays: DayStay[] = [];

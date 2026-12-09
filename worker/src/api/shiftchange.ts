@@ -23,6 +23,7 @@ import type {
   DriversRequest,
   EmployeeDto,
   OvertimeDecisionsRequest,
+  OvertimeDecisionsResponse,
   ShiftDayResponse,
   WriteResult,
 } from '../../../src/domain/types/api';
@@ -246,6 +247,7 @@ async function overtimeDecisions(db: D1Database, body: Partial<OvertimeDecisions
   const tx = new Tx(db, { device, source: 'app' });
   const writes: StayWrite[] = [];
   let skipped = 0;
+  const skippedBy: NonNullable<OvertimeDecisionsResponse['skipped']> = [];
   const events: Array<{ id: number; date: IsoDate; kind: 'overtime' | 'out'; employee_id: number; shift_code: string | null; note: string; import_id: null }> = [];
   for (const d of decisions) {
     const stays = staysBy.get(d.employee_id) ?? [];
@@ -264,6 +266,13 @@ async function overtimeDecisions(db: D1Database, body: Partial<OvertimeDecisions
       source: SHIFT_CHANGE_SOURCE,
     });
     skipped += plan.skipped.length;
+    // Гараар зассан өдрийг дарахгүй — 400 биш, хариунд буцааж UI анхааруулна (хэрэглэгч 2026-12-09, A00)
+    if (plan.skipped.length)
+      skippedBy.push({
+        employee_id: d.employee_id,
+        label: employeeLabel({ emp_code: null, ...emp }),
+        days: plan.skipped.map((s) => ({ date: s.date, code: s.existing.code })),
+      });
     writes.push(...stayOpsToWrites(d.employee_id, plan.ops));
     events.push({
       id: nextSc++,
@@ -278,7 +287,7 @@ async function overtimeDecisions(db: D1Database, body: Partial<OvertimeDecisions
   insertShiftChanges(tx, events);
   tx.stays(writes, 'per_day', undefined, true);
   const { change_ids, updated_at } = await tx.commit();
-  return { ok: true, change_ids, updated_at, skipped_days: skipped } satisfies WriteResult & { skipped_days: number };
+  return { ok: true, change_ids, updated_at, skipped_days: skipped, skipped: skippedBy } satisfies OvertimeDecisionsResponse;
 }
 
 /** Explicit id (employees / shift_changes) зэрэг бичилттэй давхцвал нэг удаа дахин уншиж оролдоно (imports.ts-тэй ижил). */

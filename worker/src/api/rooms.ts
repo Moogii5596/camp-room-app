@@ -28,7 +28,7 @@ export interface OccupantRow {
   surname: string | null;
   name: string;
   shift_code: string | null;
-  /** Дараа өдрийн код (D1 бол ээлж солих шөнө тоологдохгүй — PRD §6.2) */
+  /** Дараа өдрийн код (D1 бол энэ шөнө тоологдохгүй — шөнө бүр, бүх өрөөнд, PRD §6.2) */
   next_code: string | null;
 }
 
@@ -55,7 +55,7 @@ export function groupOccupants(rows: readonly OccupantRow[]): Map<string, Occupa
   return m;
 }
 
-/** Өрөөний дүүргэлт (PRD §6.2 дүрэм — хос ээлжийн солих шөнө нийлэхгүй) */
+/** Өрөөний дүүргэлт (PRD §6.2 дүрэм — домэйн nightOccupancy) */
 export function roomOccupancy(
   room: RoomRow,
   occupants: readonly OccupantRow[],

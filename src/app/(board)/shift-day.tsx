@@ -12,6 +12,7 @@ import { DriversEditor } from '@/components/board/drivers-card';
 import { EmployeeRow, Section } from '@/components/board/shift-day-parts';
 import { SuggestSheet } from '@/components/board/suggest-sheet';
 import { DateBar } from '@/components/date-bar';
+import { overtimeSkippedWarning } from '@/components/admin/overtime-skipped';
 import { AsyncView, useConfirm, useWrite } from '@/components/feedback';
 import { addDays, dateLabel, employeeLabel, ubToday } from '@/components/format';
 import { LEVEL_COLORS } from '@/components/occupancy';
@@ -84,6 +85,9 @@ export default function ShiftDayScreen() {
       },
     );
     setDeciding(null);
+    const warning = res ? overtimeSkippedWarning(res) : null;
+    // 400 биш: шийдвэр хадгалагдсан, гараар зассан өдрийг дараагүй — анхааруулна (A00 шийдвэр)
+    if (warning) await confirm({ title: 'Гараар зассан өдөр өөрчлөгдөөгүй', message: warning, confirmText: 'Ойлголоо', cancelText: 'Хаах' });
     if (res) day.reload();
   };
 

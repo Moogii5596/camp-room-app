@@ -260,7 +260,11 @@ async function bulkMovement(
       const target = op && op.kind !== 'delete' ? op.after.room_no : null;
       const r = target ? rooms.get(target) : undefined;
       if (r && target) {
-        const mine: OccupantRow = { employee_id: id, room_no: target, code, emp_code: e.emp_code, surname: e.surname, name: e.name, shift_code: e.shift_code, next_code: null };
+        // Маргаашийн код (D1 бол энэ шөнө тоологдохгүй — PRD §6.2, шөнө бүр, бүх өрөөнд): төлөвлөгөөнөөс, эс бөгөөс одоогийн stays-аас
+        const tomorrow = addDays(date, 1);
+        const nextOp = plan.ops.find((o) => o.date === tomorrow);
+        const next_code = nextOp ? (nextOp.kind === 'delete' ? null : nextOp.after.code) : (stays.find((s) => s.date === tomorrow)?.code ?? null);
+        const mine: OccupantRow = { employee_id: id, room_no: target, code, emp_code: e.emp_code, surname: e.surname, name: e.name, shift_code: e.shift_code, next_code };
         const others = roomOcc(target).filter((o) => o.employee_id !== id);
         const occupied = nightOccupancy([...others, mine], schedules, date);
         const before = nightOccupancy(roomOcc(target), schedules, date);

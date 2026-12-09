@@ -8,7 +8,8 @@ import { StyleSheet, View } from 'react-native';
 
 import { api, useApi, useDevice } from '@/api';
 import { DriversEditor } from '@/components/board/drivers-card';
-import { AsyncView, useWrite } from '@/components/feedback';
+import { overtimeSkippedWarning } from '@/components/admin/overtime-skipped';
+import { AsyncView, useToast, useWrite } from '@/components/feedback';
 import { dateLabel, isIsoDateString } from '@/components/format';
 import { ThemedText } from '@/components/themed-text';
 import { Button } from '@/components/ui/button';
@@ -25,6 +26,8 @@ export function OvertimeStep({ pending, onDone }: { pending: ImportCommitRespons
   const { run, busy } = useWrite();
   const [choice, setChoice] = useState<Record<number, Decision>>({});
   const [done, setDone] = useState(false);
+  const [warning, setWarning] = useState<string | null>(null);
+  const toast = useToast();
   const all = pending.every((p) => choice[p.employee_id]);
   const badDate = pending.some((p) => {
     const d = choice[p.employee_id];
@@ -41,6 +44,9 @@ export function OvertimeStep({ pending, onDone }: { pending: ImportCommitRespons
     });
     const res = await run(() => api('POST /api/import/overtime-decisions', { body: { device, decisions } }), { success: 'Сунгалтын шийдвэр хадгалагдлаа' });
     if (res) {
+      const w = overtimeSkippedWarning(res);
+      setWarning(w);
+      if (w) toast.warning('Зарим өдрийг гараар зассан тул өөрчлөөгүй — доорх анхааруулгыг харна уу');
       setDone(true);
       onDone();
     }
@@ -87,6 +93,11 @@ export function OvertimeStep({ pending, onDone }: { pending: ImportCommitRespons
           </View>
         );
       })}
+      {warning ? (
+        <ThemedText type="small" themeColor="warning" accessibilityRole="alert" testID="overtime-skipped-warning">
+          {warning}
+        </ThemedText>
+      ) : null}
       <View style={styles.actions}>
         {done ? (
           <ThemedText type="small" themeColor="success">

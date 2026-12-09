@@ -23,6 +23,7 @@ export function RoomMoveSheet({
   title = 'Өрөө солих',
   onClose,
   onDone,
+  seenAt,
 }: {
   /** null = хаалттай */
   employee: EmployeeDto | null;
@@ -30,6 +31,8 @@ export function RoomMoveSheet({
   title?: string;
   onClose: () => void;
   onDone: (res: RoomMoveResponse) => void;
+  /** Клиентийн харсан хамгийн сүүлийн stays updated_at (Worker from_date-аас хойших stays-тай тулгана) */
+  seenAt?: string | null;
 }) {
   const device = useDevice();
   const toast = useToast();
@@ -62,7 +65,7 @@ export function RoomMoveSheet({
             employee_id: employee.id,
             new_room_no: r,
             from_date: date,
-            expected_updated_at: employee.updated_at,
+            expected_updated_at: seenAt && seenAt > employee.updated_at ? seenAt : employee.updated_at,
             force: o.force || undefined,
             allow_over_capacity: o.allowOverCapacity || undefined,
           },

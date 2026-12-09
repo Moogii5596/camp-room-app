@@ -256,6 +256,7 @@ export default function EmployeeScreen() {
 
       <RoomMoveSheet
         employee={moving}
+        seenAt={data.data?.stays.reduce<string | null>((m, x) => (m === null || x.updated_at > m ? x.updated_at : m), null)}
         onClose={() => setMoving(null)}
         onDone={() => {
           setMoving(null);

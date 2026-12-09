@@ -110,7 +110,8 @@ export default function MovementsScreen() {
     }
     const employees = target.map((e) => {
       const r = rooms[e.id]?.trim();
-      return { employee_id: e.id, expected_updated_at: e.updated_at, ...(dir === 'in' && r ? { room_no: r } : {}) };
+      // expected_updated_at илгээхгүй: Worker үйлдлийн өдрүүдийн stays-тэй тулгадаг, клиент тэдгээрийг хараагүй (ажилтны updated_at-аар илгээвэл худал зөрчил)
+      return { employee_id: e.id, ...(dir === 'in' && r ? { room_no: r } : {}) };
     });
     const res = await run((o) =>
       dir === 'in'

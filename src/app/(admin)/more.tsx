@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { TextField } from '@/components/ui/text-field';
 import { Spacing } from '@/constants/theme';
+import { getSyncState } from '@/offline/offline-client';
 
 export default function MoreScreen() {
   const device = useDevice();
@@ -54,7 +55,13 @@ export default function MoreScreen() {
         variant="danger"
         title="Гарах"
         onPress={async () => {
-          if (await confirm({ title: 'Гарах уу?', message: 'Дахин нэвтрэхэд нууц үг шаардлагатай.', confirmText: 'Гарах', destructive: true })) await logout();
+          // Гарахад төхөөрөмж дээрх офлайн өгөгдөл (синк хийгдээгүй засвар орно) устна
+          const pending = getSyncState().pendingCount;
+          const message =
+            pending > 0
+              ? `Синк хийгдээгүй ${pending} өөрчлөлт устна. Гарах уу?`
+              : 'Дахин нэвтрэхэд нууц үг шаардлагатай.';
+          if (await confirm({ title: 'Гарах уу?', message, confirmText: 'Гарах', destructive: true })) await logout();
         }}
       />
     </Screen>

@@ -8,7 +8,7 @@
  *  - message 'SKIP_WAITING': UI «Шинэчлэх» дарахад шинэ SW-г идэвхжүүлнэ.
  * Шинэ release-д SHELL-ийн агуулга өөрчлөгдвөл VERSION-ийг нэмэгдүүлнэ.
  */
-const VERSION = 'v1';
+const VERSION = 'v2';
 const SHELL_CACHE = `shell-${VERSION}`;
 const STATIC_CACHE = `static-${VERSION}`;
 const PAGES_CACHE = `pages-${VERSION}`;
@@ -58,7 +58,9 @@ async function cacheFirst(request, cacheName) {
   const cached = await caches.match(request);
   if (cached) return cached;
   const res = await fetch(request);
-  if (res.ok && res.type === 'basic') {
+  // HTML (SPA fallback) хэзээ ч static/shell кэшэд орохгүй
+  const isHtml = (res.headers.get('content-type') || '').toLowerCase().startsWith('text/html');
+  if (res.ok && res.type === 'basic' && !isHtml) {
     const cache = await caches.open(cacheName);
     cache.put(request, res.clone());
   }

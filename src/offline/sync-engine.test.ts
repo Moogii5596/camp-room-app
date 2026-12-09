@@ -305,3 +305,29 @@ describe('SyncEngine', () => {
     expect(r.data.stays[0]).toMatchObject({ code: 'D1', room_no: '101' });
   });
 });
+
+describe('гарах үеийн цэвэрлэгээ (A09-3 S8)', () => {
+  it('clearOfflineData: кэш, дараалал, зөрчил, meta + SW pages-* кэш устна', async () => {
+    const { initOffline, clearOfflineData } = await import('./offline-client');
+    online = false;
+    const c = initOffline({ getDevice: () => 'Утас-1', storage, transport: server.transport, isOnline: () => online, autoStart: false });
+    await c.engine.enqueue(stayOp(1, '2026-12-10', 'A'));
+    await c.cache.put('/api/rooms?date=2026-12-10', { rooms: [] });
+    await storage.put('issues', 'x', { id: 'x' });
+    await storage.put('meta', 'last_sync_at', '2026-12-09T00:00:00Z');
+    const deleted: string[] = [];
+    vi.stubGlobal('caches', {
+      keys: async () => ['shell-v2', 'static-v2', 'pages-v2', 'pages-v1'],
+      delete: async (k: string) => (deleted.push(k), true),
+    });
+    try {
+      await clearOfflineData();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(c.engine.getSyncState()).toMatchObject({ pendingCount: 0, conflicts: [], lastSyncAt: null });
+    for (const s of ['cache', 'queue', 'issues', 'meta'] as const) expect(await storage.getAll(s)).toHaveLength(0);
+    expect(deleted).toEqual(['pages-v2', 'pages-v1']);
+    c.stop();
+  });
+});

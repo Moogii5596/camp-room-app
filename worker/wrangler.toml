@@ -2,6 +2,16 @@ name = "camp-room-app"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
 
+# Custom Domain (README «Байршуулалт» алхам 7, ⚠ хэрэглэгчийн зөвшөөрөлтэй). Доорх 5 мөрийг идэвхжүүлж дахин deploy.
+# ЗААВАЛ энд (бусад [хүснэгт]-ийн өмнө) байна — TOML-д [[routes]]-ийн дараах түлхүүр routes-д орж алдаа өгнө.
+# workers_dev/preview_urls = false → *.workers.dev болон version URL-ээр нээгдэхгүй, зөвхөн camp.gobiverse.website.
+# workers_dev = false
+# preview_urls = false
+#
+# [[routes]]
+# pattern = "camp.gobiverse.website"
+# custom_domain = true
+
 [assets]
 directory = "../dist"
 binding = "ASSETS"
@@ -12,7 +22,8 @@ run_worker_first = true
 [[d1_databases]]
 binding = "DB"
 database_name = "camp-room-app"
-# local dev-д ямар ч id болно; remote үүсгэхдээ (хэрэглэгчийн зөвшөөрөлтэй) бодит id-аар солино
+# local dev-д ямар ч id болно; remote үүсгэхдээ (хэрэглэгчийн зөвшөөрөлтэй) бодит id-аар солино.
+# `npx wrangler d1 create camp-room-app` гаргасан database_id-г энд тавьж commit хийнэ (нууц биш). README алхам 2.
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 

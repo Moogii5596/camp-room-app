@@ -4,4 +4,5 @@ export * from './normalize';
 export * from './parse';
 export * from './match';
 export * from './plan';
+export * from './codes';
 export { gridMatrix, readShiftChangeFile } from './xlsx';

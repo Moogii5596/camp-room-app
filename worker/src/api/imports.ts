@@ -20,10 +20,12 @@ import {
 import { addDays, isIsoDate, monthRange } from '../../../src/domain/schedule';
 import {
   planShiftChange,
+  resolveShiftCodeChoices,
   type PlanEmployee,
   type PlanStay,
   type ShiftChangeConflict,
   type ShiftChangePlan,
+  type ShiftCodeChoice,
 } from '../../../src/domain/shiftchange';
 import type {
   ImportCommitRequest,
@@ -172,6 +174,22 @@ function resolutions(v: unknown, kind: ImportFileKind): ImportResolution[] {
   });
 }
 
+/**
+ * shift_code_choices-ийн хэлбэр. Ирцэд сонголт илгээвэл 400 (хоосон [] = илгээгээгүйтэй адил).
+ * Агуулгыг (shift_code_changes-д байгаа эсэх, давхардал) commit-ийн үед resolveShiftCodeChoices шалгана.
+ */
+export function shiftCodeChoices(v: unknown, kind: ImportFileKind): ShiftCodeChoice[] {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) throw invalid('shift_code_choices массив байна.');
+  if (kind !== 'shiftchange' && v.length) throw invalid('shift_code_choices зөвхөн ээлж солилцооны импортод.');
+  return v.map((x, i) => {
+    const r = (x ?? {}) as Record<string, unknown>;
+    if (typeof r.employee_id !== 'number' || !Number.isInteger(r.employee_id)) throw invalid(`shift_code_choices[${i}]: employee_id бүхэл тоо байна.`);
+    if (typeof r.apply !== 'boolean') throw invalid(`shift_code_choices[${i}]: apply true/false байна.`);
+    return { employee_id: r.employee_id, apply: r.apply };
+  });
+}
+
 interface ParsedRequest {
   file_name: string;
   file_kind: ImportFileKind;
@@ -274,7 +292,7 @@ const toApiConflict = (c: ShiftChangeConflict): ImportConflict => ({
   kind: c.kind === 'bad_date' || c.kind === 'missing_name' ? 'unknown_code' : c.kind,
 });
 
-async function runShiftChange(db: D1Database, req: ParsedRequest, res: ImportResolution[], commit: boolean) {
+async function runShiftChange(db: D1Database, req: ParsedRequest, res: ImportResolution[], commit: boolean, choices: ShiftCodeChoice[] = []) {
   // Шийдвэр: skip → мөрийг хасна; edit → талбарыг засна; overwrite / choose_employee / add_room → planner-т
   const skip = new Set(res.filter((r) => r.action === 'skip').map((r) => r.src_row));
   const edits = new Map<number, Partial<ParsedShiftChangeRow>>();
@@ -350,13 +368,21 @@ async function runShiftChange(db: D1Database, req: ParsedRequest, res: ImportRes
   for (const x of [...plan.events, ...plan.stay_ops]) {
     if (x.employee_id !== null && empActive.get(x.employee_id) === 0 && !reactivate.has(x.employee_id)) reactivate.set(x.employee_id, x.src_row);
   }
+  // Ээлжийн код: зөвхөн хэрэглэгчийн «солих» сонголт (PRD §2.9, 2026-12-09); буруу сонголт → 400
+  const resolved = resolveShiftCodeChoices(plan.shift_code_changes, choices);
+  if (resolved.error) throw invalid(resolved.error);
+  const shiftCodeApply = resolved.apply;
+
   const existingEv = new Set((extra[2].results as Array<{ employee_id: number; date: string; kind: string }>).map((e) => `${e.employee_id}|${e.date}|${e.kind}`));
   plan.events = plan.events.filter((e) => e.employee_id === null || !existingEv.has(`${e.employee_id}|${e.date}|${e.kind}`));
 
   // Бичигдэх мөрүүдээр төлөв, тоо
   const added = new Set(plan.new_employees.flatMap((n) => n.src_rows));
   const changed = new Set(
-    [...plan.stay_ops, ...plan.employee_patches, ...plan.events].map((x) => x.src_row).concat([...reactivate.values()]).filter((r) => !added.has(r)),
+    [...plan.stay_ops, ...plan.employee_patches, ...plan.events]
+      .map((x) => x.src_row)
+      .concat([...reactivate.values()], shiftCodeApply.map((c) => c.src_rows[c.src_rows.length - 1]))
+      .filter((r) => !added.has(r)),
   );
   for (const d of plan.diff) {
     if (d.status === 'өөрчлөлтгүй' && changed.has(d.src_row)) d.status = 'өөрчлөгдсөн';
@@ -364,7 +390,15 @@ async function runShiftChange(db: D1Database, req: ParsedRequest, res: ImportRes
   }
   const count = (st: string) => plan.diff.filter((d) => d.status === st).length;
   plan.summary = { ...plan.summary, added: count('шинэ'), changed: count('өөрчлөгдсөн'), unchanged: count('өөрчлөлтгүй'), conflicts: count('зөрчилтэй') };
-  return { common, plan, new_rooms, skipped: req.shiftchange.length - rows.length, written: { added: added.size, changed: changed.size }, reactivate };
+  return {
+    common,
+    plan,
+    new_rooms,
+    skipped: req.shiftchange.length - rows.length,
+    written: { added: added.size, changed: changed.size },
+    reactivate,
+    shiftCodeApply,
+  };
 }
 
 // ───────── Commit-ийн туслах ─────────
@@ -488,6 +522,7 @@ async function commitAttendance(db: D1Database, req: ParsedRequest, res: ImportR
     added: summary.added,
     changed: summary.changed,
     skipped: summary.skipped,
+    shift_codes_changed: plan.employee_patches.filter((p) => p.fields.some((f) => f.field === 'shift_code')).length,
     pending_overtime_decisions: [],
     ask_drivers: false,
   };
@@ -527,8 +562,14 @@ const summaryJson = (req: ParsedRequest, s: object, stay_writes: number) => ({
   stay_writes,
 });
 
-async function commitShiftChange(db: D1Database, req: ParsedRequest, res: ImportResolution[], device: string): Promise<ImportCommitResponse> {
-  const { common, plan, new_rooms, skipped, written, reactivate } = await runShiftChange(db, req, res, true);
+async function commitShiftChange(
+  db: D1Database,
+  req: ParsedRequest,
+  res: ImportResolution[],
+  choices: ShiftCodeChoice[],
+  device: string,
+): Promise<ImportCommitResponse> {
+  const { common, plan, new_rooms, skipped, written, reactivate, shiftCodeApply } = await runShiftChange(db, req, res, true, choices);
   const blocking = plan.conflicts.filter((c) => SC_BLOCKING.has(c.kind)).map(toApiConflict);
   if (blocking.length) refuse(blocking);
   const import_id = common.ids.imports;
@@ -548,7 +589,6 @@ async function commitShiftChange(db: D1Database, req: ParsedRequest, res: Import
     return { id, employee: n.employee };
   });
   insertEmployees(tx, created);
-  const empById = new Map(common.employees.map((e) => [e.id, e]));
   updateEmployees(
     tx,
     plan.employee_patches.flatMap((p) =>
@@ -558,7 +598,10 @@ async function commitShiftChange(db: D1Database, req: ParsedRequest, res: Import
         old: (p.old as Record<string, string | null>)[field] ?? null,
         new: (v as string | null) ?? null,
       })),
-    ).concat([...reactivate.keys()].map((employee_id) => ({ employee_id, field: 'active', old: '0', new: '1' }))),
+    ).concat(
+      [...reactivate.keys()].map((employee_id) => ({ employee_id, field: 'active', old: '0', new: '1' })),
+      shiftCodeApply.map((c) => ({ employee_id: c.employee_id, field: 'shift_code', old: c.old, new: c.new })),
+    ),
   );
   const idOf = (r: { employee_id: number | null; new_key: string | null }) => r.employee_id ?? keyToId.get(r.new_key!)!;
 
@@ -609,6 +652,7 @@ async function commitShiftChange(db: D1Database, req: ParsedRequest, res: Import
     added: summary.added,
     changed: summary.changed,
     skipped,
+    shift_codes_changed: shiftCodeApply.length,
     pending_overtime_decisions: plan.pending_overtime_decisions,
     ask_drivers: plan.ask_drivers,
   };
@@ -616,7 +660,13 @@ async function commitShiftChange(db: D1Database, req: ParsedRequest, res: Import
 
 const dryRunOf = (
   req: ParsedRequest,
-  r: { summary: ShiftChangePlan['summary']; diff: ImportDryRunResponse['diff']; conflicts: ImportConflict[]; warnings: string[] },
+  r: {
+    summary: ShiftChangePlan['summary'];
+    diff: ImportDryRunResponse['diff'];
+    conflicts: ImportConflict[];
+    warnings: string[];
+    shift_code_changes?: ImportDryRunResponse['shift_code_changes'];
+  },
 ): ImportDryRunResponse => ({
   file_kind: req.file_kind,
   month: req.month,
@@ -624,6 +674,7 @@ const dryRunOf = (
   diff: r.diff,
   conflicts: r.conflicts,
   warnings: r.warnings,
+  shift_code_changes: r.shift_code_changes ?? [], // ирцэд []
 });
 
 const importDto = (r: ImportRow & { undone: number }): ImportDto => ({
@@ -662,8 +713,9 @@ export const routes: RouteDef[] = [
       const device = deviceOf(body);
       const req = parseRequest(body);
       const res = resolutions(body.resolutions, req.file_kind);
+      const choices = shiftCodeChoices(body.shift_code_choices, req.file_kind);
       return withIdRetry(() =>
-        req.file_kind === 'attendance' ? commitAttendance(ctx.db, req, res, device) : commitShiftChange(ctx.db, req, res, device),
+        req.file_kind === 'attendance' ? commitAttendance(ctx.db, req, res, device) : commitShiftChange(ctx.db, req, res, choices, device),
       );
     },
   },

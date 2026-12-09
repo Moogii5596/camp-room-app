@@ -14,6 +14,9 @@
 //  - Гараар (source='гараар') зассан өдрийг дарахгүй (StayPlanner — нэг газар) → manual_edit_differs зөрчил
 //    (overwrite_manual_rows-оор дарна).
 //  - Утас, хэлтсийг ажилтанд шинэчилнэ; ID-гүй ажилтанд жинхэнэ ID орвол онооно.
+//  - Байгаа ажилтны shift_code-ыг АВТОМАТААР СОЛИХГҮЙ (хэрэглэгч 2026-12-09) → `shift_code_changes` (codes.ts);
+//    commit нь хэрэглэгчийн «солих» сонголтыг л бичнэ. Шинэ ажилтан файлын кодоор үүснэ. Stays төлөвлөлт файлын
+//    мөрийн кодыг дагана (`row.shift_code ?? emp.shift_code`).
 // Мөчлөг, R бөглөх/хасах = `src/domain/schedule` (StayPlanner); ID/нэр = `src/domain/import`.
 import { empCodeKey } from '../import';
 import { overtimeWindow } from '../rules/overtime';
@@ -27,8 +30,9 @@ import {
   type DayStay as PlannerDay,
   type ShiftSchedule,
 } from '../schedule';
-import type { ImportConflictKind, ImportDiffRow, IsoDate, ParsedShiftChangeRow } from '../types/api';
+import type { ImportConflictKind, ImportDiffRow, IsoDate, ParsedShiftChangeRow, ShiftCodeChange } from '../types/api';
 import type { EmployeeRow, NewEmployee, RoomRow, ShiftChangeKind, ShiftCodeRow, StayRow, StaySource } from '../types/db';
+import { pickFileShiftCode, shiftCodeChangeFor } from './codes';
 import { matchShiftChangeRows, type MatchResult } from './match';
 import { normalizeNote, noteKind } from './normalize';
 
@@ -85,7 +89,8 @@ export interface NewEmployeePlan {
   employee: NewEmployee;
 }
 
-export type EmployeePatch = Partial<Pick<EmployeeRow, 'emp_code' | 'raw_id' | 'phone' | 'department' | 'shift_code'>>;
+/** shift_code энд ОРОХГҮЙ — `ShiftChangePlan.shift_code_changes` + хэрэглэгчийн сонголтоор л. */
+export type EmployeePatch = Partial<Pick<EmployeeRow, 'emp_code' | 'raw_id' | 'phone' | 'department'>>;
 export interface EmployeePatchPlan {
   employee_id: number;
   src_row: number;
@@ -119,6 +124,8 @@ export type ShiftChangeStayOp =
 export interface ShiftChangePlan {
   new_employees: NewEmployeePlan[];
   employee_patches: EmployeePatchPlan[];
+  /** Байгаа ажилтны ээлжийн кодын зөрүү (ажилтан бүрт нэг, employee_id-аар өсөхөөр) — автоматаар бичихгүй */
+  shift_code_changes: ShiftCodeChange[];
   events: ShiftChangeEventPlan[];
   stay_ops: ShiftChangeStayOp[];
   conflicts: ShiftChangeConflict[];
@@ -205,6 +212,7 @@ export function planShiftChange(input: ShiftChangePlanInput): ShiftChangePlan {
   // ── 2. Ажилтан: шинэ / шинэчлэл ──
   const new_employees: NewEmployeePlan[] = [];
   const employee_patches: EmployeePatchPlan[] = [];
+  const shift_code_changes: ShiftCodeChange[] = [];
   const firstNonNull = <T>(list: ValidRow[], f: (r: ParsedShiftChangeRow) => T | null) => {
     for (const v of list) {
       const x = f(v.row);
@@ -212,7 +220,6 @@ export function planShiftChange(input: ShiftChangePlanInput): ShiftChangePlan {
     }
     return null;
   };
-  const usableShift = (code: string | null) => (code && knownShift.has(code) ? code : null);
 
   for (const [, list] of groups) {
     list.sort((a, b) => a.row.src_row - b.row.src_row);
@@ -236,7 +243,7 @@ export function planShiftChange(input: ShiftChangePlanInput): ShiftChangePlan {
           surname: r0.surname || null,
           name: r0.name,
           job_position: firstNonNull(list, (r) => r.job_position)?.value ?? null,
-          shift_code: usableShift(firstNonNull(list, (r) => r.shift_code)?.value ?? null),
+          shift_code: pickFileShiftCode(list.map((v) => v.row), (c) => knownShift.has(c))?.value ?? null,
           phone: firstNonNull(list, (r) => r.phone)?.value ?? null,
           department: firstNonNull(list, (r) => r.department)?.value ?? null,
           active: 1,
@@ -263,16 +270,13 @@ export function planShiftChange(input: ShiftChangePlanInput): ShiftChangePlan {
         setField('raw_id', firstNonNull(list, (r) => r.raw_id));
       }
     }
-    const shift = firstNonNull(list, (r) => usableShift(r.shift_code));
-    if (shift && shift.value !== emp.shift_code) {
-      const curScheduled = emp.shift_code ? knownShift.get(emp.shift_code)?.has_schedule : 0;
-      const newScheduled = knownShift.get(shift.value)?.has_schedule;
-      if (curScheduled && !newScheduled) {
-        warnings.push(`${label(emp)}: ээлж ${emp.shift_code} → файлд ${shift.value} — ээлжийг өөрчлөөгүй.`);
-      } else {
-        setField('shift_code', shift);
-      }
-    }
+    const sc = shiftCodeChangeFor(
+      emp,
+      `${label(emp)}${emp.emp_code ? ` (${emp.emp_code})` : ''}`,
+      list.map((v) => v.row),
+      (c) => knownShift.has(c),
+    );
+    if (sc) shift_code_changes.push(sc);
     if (Object.keys(patch).length) employee_patches.push({ employee_id: emp.id, src_row, patch, old });
   }
 
@@ -426,6 +430,7 @@ export function planShiftChange(input: ShiftChangePlanInput): ShiftChangePlan {
   return {
     new_employees,
     employee_patches,
+    shift_code_changes: shift_code_changes.sort((a, b) => a.employee_id - b.employee_id),
     events,
     stay_ops,
     conflicts,

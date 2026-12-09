@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { TextField } from '@/components/ui/text-field';
 import { Spacing } from '@/constants/theme';
+import { InstallGuide } from '@/offline/InstallGuide';
 
 export default function MoreScreen() {
   const device = useDevice();
@@ -36,6 +37,7 @@ export default function MoreScreen() {
           />
         </View>
       </Card>
+      <InstallGuide showOnDesktop />
       <Card>
         <ThemedText type="smallBold">Импорт, түүх, тохиргоо</ThemedText>
         <ThemedText type="small" themeColor="textSecondary">

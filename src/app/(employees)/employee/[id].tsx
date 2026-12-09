@@ -7,7 +7,7 @@ import { useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
-import { api, useApi, useDevice, useSettings } from '@/api';
+import { apiWrite, useApi, useDevice, useSettings } from '@/api';
 import { AsyncView, useWrite } from '@/components/feedback';
 import { EmployeeFormFields, formFromEmployee, formValues, type EmployeeForm } from '@/components/employees/employee-form';
 import { missingFlags } from '@/components/employees/employee-row';
@@ -72,7 +72,7 @@ export default function EmployeeScreen() {
     if (Object.keys(patch).length === 0) return setEditing(null);
     const res = await run(
       (o) =>
-        api('PATCH /api/employees/:id', {
+        apiWrite('PATCH /api/employees/:id', {
           params: { id: emp.id },
           body: { device, expected_updated_at: emp.updated_at, force: o.force || undefined, ...patch },
         }),
@@ -88,7 +88,7 @@ export default function EmployeeScreen() {
     if (!emp || !day) return;
     const res = await run(
       (o) =>
-        api('PUT /api/employees/:id/stays', {
+        apiWrite('PUT /api/employees/:id/stays', {
           params: { id: emp.id },
           body: {
             device,

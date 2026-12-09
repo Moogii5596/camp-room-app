@@ -187,3 +187,19 @@ describe('composition & change_log', () => {
     expect(JSON.parse(log[3].new_value!)).toEqual({ code: 'D2', room_no: '102', source: 'гараар' });
   });
 });
+
+describe('force / planned (ээлж солилцооны «дарах» шийдвэр, overtime-ийн төлөвлөсөн D1)', () => {
+  it('force=true бол гараар зассан өдрийг ч өөрчилнө; planned=1 явалт', () => {
+    const stays = [stay('2026-11-13', 'R1', 'гараар'), stay('2026-11-14', 'R', 'гараар')];
+    const kept = planArrival(stays, { date: '2026-11-12', code: 'R1', source: 'ээлж солилцоо' }, A);
+    expect(kept.skipped.map((s) => s.date)).toEqual(['2026-11-13']);
+    const forced = planArrival(stays, { date: '2026-11-12', code: 'R1', source: 'ээлж солилцоо', force: true }, A);
+    expect(forced.skipped).toEqual([]);
+    expect(forced.ops.find((o) => o.date === '2026-11-13')).toMatchObject({ kind: 'update', after: { code: 'R', source: 'автомат' } });
+    const dep = planDeparture([stay('2026-11-19', 'R'), stay('2026-11-20', 'R', 'гараар')], {
+      date: '2026-11-19', code: 'D1', source: 'автомат', planned: 1, force: true,
+    });
+    expect(dep.ops.map((o) => `${o.kind}:${o.date}`)).toEqual(['update:2026-11-19', 'delete:2026-11-20']);
+    expect(dep.ops[0]).toMatchObject({ after: { code: 'D1', planned: 1 } });
+  });
+});

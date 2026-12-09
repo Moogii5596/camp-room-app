@@ -44,6 +44,8 @@ interface WriteOpts {
   source: StaySource;
   /** room_no-г өгөөгүй бол: тухайн өдрийн → өмнөх хамгийн ойрын өдрийн өрөө */
   room_no?: string | null;
+  /** Хэрэглэгч «дарах» гэж баталсан: гараар зассан өдрийг ч энэ үйлдэл өөрчилнө (PRD §3 дүрэм 4-ийн үл хамаарах) */
+  force?: boolean;
 }
 
 export interface ArrivalInput extends WriteOpts {
@@ -61,6 +63,8 @@ export interface ArrivalInput extends WriteOpts {
 export interface DepartureInput extends WriteOpts {
   date: IsoDate;
   code: DepartureCode;
+  /** 1 = төлөвлөсөн явалт (жнь overtime-ийн дараах D1); анхдагч 0 */
+  planned?: 0 | 1;
 }
 
 export interface ExtensionInput extends WriteOpts {
@@ -116,13 +120,13 @@ export class StayPlanner {
   }
 
   /** Гараар бичсэн өдрийг зөвхөн гараар хийсэн үйлдэл л өөрчилнө */
-  private protectedFrom(existing: DayStay | undefined, source: StaySource): boolean {
-    return !!existing && existing.source === MANUAL && source !== MANUAL;
+  private protectedFrom(existing: DayStay | undefined, source: StaySource, force = false): boolean {
+    return !force && !!existing && existing.source === MANUAL && source !== MANUAL;
   }
 
-  private write(next: DayStay): boolean {
+  private write(next: DayStay, force = false): boolean {
     const e = this.work.get(next.date);
-    if (this.protectedFrom(e, next.source)) {
+    if (this.protectedFrom(e, next.source, force)) {
       if (e!.code !== next.code) this.skip(e!, next.code);
       return false;
     }
@@ -130,10 +134,10 @@ export class StayPlanner {
     return true;
   }
 
-  private remove(date: IsoDate, source: StaySource): boolean {
+  private remove(date: IsoDate, source: StaySource, force = false): boolean {
     const e = this.work.get(date);
     if (!e) return true;
-    if (this.protectedFrom(e, source)) {
+    if (this.protectedFrom(e, source, force)) {
       this.skip(e, null);
       return false;
     }
@@ -147,10 +151,10 @@ export class StayPlanner {
    */
   arrive(input: ArrivalInput): this {
     const room = this.resolveRoom(input.date, input.room_no);
-    const ok = this.write({ date: input.date, code: input.code, source: input.source, planned: 0, ...room });
+    const ok = this.write({ date: input.date, code: input.code, source: input.source, planned: 0, ...room }, input.force);
     if (!ok) return this;
     const last = input.departure ? addDays(input.departure, -1) : (input.until ?? input.date);
-    this.fillR(addDays(input.date, 1), last, room, true);
+    this.fillR(addDays(input.date, 1), last, room, true, input.force);
     return this;
   }
 
@@ -158,14 +162,21 @@ export class StayPlanner {
    * from..last (орно) өдрүүдэд R (автомат). stopAtDeparture=true бол бүртгэгдсэн D-код дээр зогсоно,
    * false бол (overtime) гараар бус D-кодыг R-ээр солино.
    */
-  private fillR(from: IsoDate, last: IsoDate, room: { room_no: string | null; raw_room: string | null }, stopAtDeparture: boolean) {
+  private fillR(
+    from: IsoDate,
+    last: IsoDate,
+    room: { room_no: string | null; raw_room: string | null },
+    stopAtDeparture: boolean,
+    force = false,
+  ) {
     for (let d = from; d <= last; d = addDays(d, 1)) {
       const e = this.work.get(d);
-      if (e && isDepartureCode(e.code) && (stopAtDeparture || e.source === MANUAL)) {
+      const manual = !!e && e.source === MANUAL && !force;
+      if (e && isDepartureCode(e.code) && (stopAtDeparture || manual)) {
         if (!stopAtDeparture) this.skip(e, 'R');
         break;
       }
-      if (e && e.source === MANUAL) {
+      if (e && manual) {
         if (e.code !== 'R') this.skip(e, 'R');
         continue;
       }
@@ -180,16 +191,16 @@ export class StayPlanner {
    */
   depart(input: DepartureInput): this {
     const room = this.resolveRoom(input.date, input.room_no);
-    const ok = this.write({ date: input.date, code: input.code, source: input.source, planned: 0, ...room });
+    const ok = this.write({ date: input.date, code: input.code, source: input.source, planned: input.planned ?? 0, ...room }, input.force);
     if (!ok) return this;
     for (let d = addDays(input.date, 1); ; d = addDays(d, 1)) {
       const e = this.work.get(d);
       if (!e) break;
       if (e.code === 'R') {
-        if (!this.remove(d, AUTO)) break;
+        if (!this.remove(d, AUTO, input.force)) break;
         continue;
       }
-      if (isDepartureCode(e.code) && (e.source === AUTO || e.planned === 1)) this.remove(d, AUTO);
+      if (isDepartureCode(e.code) && (e.source === AUTO || e.planned === 1)) this.remove(d, AUTO, input.force);
       break;
     }
     return this;
@@ -198,7 +209,7 @@ export class StayPlanner {
   /** Сунгалт (overtime, PRD §2.9): from..until өдрүүдэд R; гараар бус D-кодыг R-ээр солино. */
   extend(input: ExtensionInput): this {
     const room = this.resolveRoom(input.from, input.room_no);
-    this.fillR(input.from, input.until, room, false);
+    this.fillR(input.from, input.until, room, false, input.force);
     // fillR зөвхөн автомат эх сурвалжаар бичдэг; үйлдлийн эх сурвалж (жнь «ээлж солилцоо») эхний өдөрт
     const first = this.work.get(input.from);
     if (first && first.source === AUTO && first.code === 'R' && input.source !== AUTO)

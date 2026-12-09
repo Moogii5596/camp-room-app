@@ -458,7 +458,8 @@ export type ImportConflictKind =
   | 'unknown_code' // танигдаагүй код
   | 'duplicate_id' // нэг ID хоёр өөр нэртэй
   | 'manual_edit_differs' // гараар зассан өдөртэй зөрсөн
-  | 'unknown_room'; // rooms-д байхгүй (автоматаар нэмэх санал)
+  | 'unknown_room' // rooms-д байхгүй (автоматаар нэмэх санал)
+  | 'ambiguous_name'; // ID-гүй мөр овог+нэрээр хэд хэдэн ажилтантай таарсан → candidates-аас сонгоно
 
 export interface ImportConflict {
   src_row: number;
@@ -468,6 +469,8 @@ export interface ImportConflict {
   employee_id?: number;
   /** Нэг мөрөнд хамаарах хэд хэдэн мөр (duplicate_id) */
   related_rows?: number[];
+  /** ambiguous_name / олон ажилтантай ID: сонгох боломжтой ажилтнууд (нэрээр харуулна) */
+  candidates?: Array<{ employee_id: number; label: string }>;
 }
 
 /** Зөрчлийг баталгаажуулахдаа хэрэглэгчийн шийдвэр. */
@@ -476,7 +479,8 @@ export type ImportResolution =
   | { src_row: number; action: 'overwrite' } // гараар зассаныг дарна
   | { src_row: number; action: 'keep' }
   | { src_row: number; action: 'edit'; patch: Partial<ParsedAttendanceRow & ParsedShiftChangeRow> }
-  | { src_row: number; action: 'add_room' };
+  | { src_row: number; action: 'add_room' }
+  | { src_row: number; action: 'choose_employee'; employee_id: number }; // ambiguous_name-аас сонгосон
 
 export interface ImportDiffRow {
   src_row: number;

@@ -172,19 +172,19 @@ export async function throwConflicts(
 ): Promise<void> {
   const list = items.filter((x): x is ConflictItem & { _needsDevice?: true } => !!x);
   if (force || !list.length) return;
-  for (const c of list.slice(0, 50)) {
-    const row = await (c.employee_id !== undefined
-      ? first<{ device: string | null }>(
-          db,
-          'SELECT device FROM change_log WHERE employee_id = ?1 AND (?2 IS NULL OR date = ?2 OR date IS NULL) ORDER BY id DESC LIMIT 1',
-          c.employee_id,
-          c.date ?? null,
-        )
-      : first<{ device: string | null }>(db, 'SELECT device FROM change_log WHERE row_key = ?1 ORDER BY id DESC LIMIT 1', c.room_no ?? null)
-    ).catch(() => null);
-    c.server_device = row?.device ?? null;
-    delete c._needsDevice;
-  }
+  // Нэг query (json_each): D1 free-д хүсэлт тутамд ≤50 query
+  const keys = list.map((c, i) => ({ i, e: c.employee_id ?? null, d: c.date ?? null, r: c.employee_id === undefined ? (c.room_no ?? null) : null }));
+  const rows = await all<{ i: number; device: string | null }>(
+    db,
+    `SELECT k.value->>'i' AS i,
+       CASE WHEN k.value->>'e' IS NOT NULL THEN
+         (SELECT device FROM change_log WHERE employee_id = k.value->>'e'
+            AND (k.value->>'d' IS NULL OR date = k.value->>'d' OR date IS NULL OR field = 'stays') ORDER BY id DESC LIMIT 1)
+       ELSE (SELECT device FROM change_log WHERE row_key = k.value->>'r' ORDER BY id DESC LIMIT 1) END AS device
+     FROM json_each(?1) AS k`,
+    JSON.stringify(keys),
+  ).catch(() => [] as Array<{ i: number; device: string | null }>);
+  for (const r of rows) list[Number(r.i)].server_device = r.device ?? null;
   for (const c of list) delete c._needsDevice;
   throw new ConflictError(list);
 }

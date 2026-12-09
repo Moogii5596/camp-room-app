@@ -8,11 +8,11 @@
 import { describe, expect, it } from 'vitest';
 import { empCodeKey } from '../src/domain/import';
 import {
-  addDays, AUTO, departureForArrival, eachDay, isArrivalCode, isDepartureCode, isOnsiteCode, nextChangeDay, projectedCode, shiftsDepartingOn, StayPlanner,
+  addDays, AUTO, departureForArrival, eachDay, isArrivalCode, isDepartureCode, isOnsiteCode, nextChangeDay, shiftsDepartingOn, StayPlanner,
   type ShiftSchedule,
 } from '../src/domain/schedule';
 import {
-  attendanceRowTotals, dailySummary, nightOccupancy, occupancyLevel, pairGroups, skewedRoomWarnings, type Occupant, type PairedSchedule,
+  attendanceRowTotals, dailySummary, pairGroups, skewedRoomWarnings, type Occupant, type PairedSchedule,
 } from '../src/domain/rules';
 import { attendanceBytes, countByDay, DATES, get, iso, LAST_DAY, MONTH, november, sumCode, type CodeByDate } from './fixtures/november';
 import { importPipeline, rulesAdapter } from './fixtures/pipelines';
@@ -210,7 +210,7 @@ describe('b. meals / bed-nights per day: src/domain/rules (A03-2) == PRD §2.2 f
   });
 });
 
-describe('b2. occupancy (PRD §6.2 «Дүүргэлтийн дүрэм») per night from the file + rooms seed', () => {
+describe('b2. occupancy (PRD §6.2 «Дүүргэлтийн дүрэм», user decision 2026-12-09) per room per night from the file + rooms seed', () => {
   const schedules = fx.schedule as PairedSchedule[];
   const seedR = seedRooms();
   const seedNos = new Set(seedR.map((r) => r.room_no));
@@ -221,38 +221,65 @@ describe('b2. occupancy (PRD §6.2 «Дүүргэлтийн дүрэм») per ni
   const sizeOf = new Map(rooms.map((r) => [r.room_no, r.room_size]));
   const groups = pairGroups(schedules);
 
-  const occupantsByRoom = (date: string) => {
-    const m = new Map<string, Occupant[]>();
+  // ── Independent reference (no src/domain/rules or src/domain/schedule in this path): hand-coded PRD §2.2 bed-night codes,
+  // own date arithmetic over the seed shift_schedule. User decision 2026-12-09 (PRD §6.2):
+  //   a person with a bed-night code on day d sleeps in their room on night d and counts — arriving (R1) AND extended stayers;
+  //   exempt (not merged) only on a shift-change night: the room has an arrival (R1) on d, and the person leaves by D1 on d+1
+  //   because their shift's rotation is over (shift not scheduled for night d+1). Unscheduled people (NEW, W, N, …) and
+  //   early leavers of a shift that stays still count.
+  const BED = new Set(['R', 'R1', 'R2', 'R3']);
+  const DAY_MS = 86_400_000;
+  const dayNo = (d: string) => Date.parse(`${d}T00:00:00Z`) / DAY_MS;
+  const nextDay = (d: string) => new Date((dayNo(d) + 1) * DAY_MS).toISOString().slice(0, 10);
+  /** seed shift_schedule: night d is on-site iff (d − anchor_in_date) mod cycle_days < onsite_days; null = unscheduled shift */
+  const scheduledNight = (shift: string | null, d: string): boolean | null => {
+    const s = fx.schedule.find((x) => x.shift_code === shift);
+    if (!s) return null;
+    const k = (((dayNo(d) - dayNo(s.anchor_in_date)) % s.cycle_days) + s.cycle_days) % s.cycle_days;
+    return k < s.onsite_days;
+  };
+  type Row = (typeof parsed.rows)[number];
+  const refNight = (date: string) => {
+    const byRoom = new Map<string, Row[]>();
+    let noRoom = 0;
+    for (const r of parsed.rows) {
+      if (!BED.has(r.days[date] ?? '')) continue;
+      if (r.room_no) byRoom.set(r.room_no, [...(byRoom.get(r.room_no) ?? []), r]);
+      else noRoom++;
+    }
+    const next = nextDay(date);
+    const occupied = new Map<string, number>();
+    let exempt = 0;
+    for (const [room, people] of byRoom) {
+      const arrival = people.some((p) => p.days[date] === 'R1');
+      const out = people.filter((p) => arrival && p.days[date] !== 'R1' && p.days[next] === 'D1' && scheduledNight(p.shift_code, next) === false);
+      exempt += out.length;
+      occupied.set(room, people.length - out.length);
+    }
+    return { date, occupied, exempt, noRoom };
+  };
+  const ref = DATES.map(refNight);
+  const refOf = (date: string) => ref.find((n) => n.date === date)!;
+  const overOf = (m: Map<string, number>) => [...m].filter(([room, n]) => n > sizeOf.get(room)!).map(([room, n]) => `${room}:${n}`).sort();
+  const level = (room: string, n: number) => (n > sizeOf.get(room)! ? 'хэтэрсэн' : n === sizeOf.get(room)! ? 'дүүрсэн' : 'сул');
+
+  // ── Domain under test: RulesAdapter.roomNight (src/domain/rules nightOccupancy + occupancyLevel), every room with a stay that day.
+  const domainNight = (date: string) => {
+    const byRoom = new Map<string, Occupant[]>();
     parsed.rows.forEach((r, i) => {
       const code = r.days[date];
-      if (code && r.room_no) m.set(r.room_no, [...(m.get(r.room_no) ?? []), { employee_id: i, shift_code: r.shift_code, code }]);
+      if (code && r.room_no) byRoom.set(r.room_no, [...(byRoom.get(r.room_no) ?? []), { employee_id: i, shift_code: r.shift_code, code }]);
     });
-    return m;
-  };
-  const nights = DATES.map((date) => {
-    const byRoom = occupantsByRoom(date);
-    let occupancy = 0;
-    // NOT independent of the exemption rule: mirrors nightOccupancy's classification (projectedCode R/R1 per shift) and
-    // takes min(X, Y) per pair, so occupancy (max per pair) + merged == raw on-site head count. The identity below is a
-    // conservation check (nobody lost/double-counted, rooms + roomless == bed-nights), not a check of the exemption itself.
-    let merged = 0;
-    let onsiteNoRoom = 0;
-    const over: string[] = [];
-    const overNaive: string[] = []; // raw on-site head count > size (no exemption)
+    const out: Record<string, [number, string]> = {};
     for (const [room, occ] of byRoom) {
-      const n = nightOccupancy(occ, schedules, date);
-      occupancy += n;
-      if (occupancyLevel({ room_size: sizeOf.get(room)!, under_repair: 0 }, n) === 'хэтэрсэн') over.push(`${room}:${n}`);
-      const on = occ.filter((o) => isOnsiteCode(o.code));
-      if (on.length > sizeOf.get(room)!) overNaive.push(`${room}:${on.length}`);
-      const inRot = (c: string) =>
-        on.filter((o) => o.shift_code === c && ['R', 'R1'].includes(projectedCode(schedules.find((s) => s.shift_code === c)!, date) ?? '')).length;
-      merged += Math.min(inRot('A'), inRot('D')) + Math.min(inRot('B'), inRot('C'));
+      const got = rulesAdapter.roomNight({ room_size: sizeOf.get(room)!, under_repair: 0 }, occ, schedules, date);
+      if (got.occupied) out[room] = [got.occupied, got.level];
     }
-    for (const r of parsed.rows) if (!r.room_no && r.days[date] && isOnsiteCode(r.days[date])) onsiteNoRoom++;
-    return { date, occupancy, merged, onsiteNoRoom, over: over.sort(), overNaive: overNaive.sort() };
-  });
-  const byDate = (f: (n: (typeof nights)[number]) => unknown) => Object.fromEntries(nights.map((n) => [n.date.slice(8), f(n)]));
+    return out;
+  };
+  const refRooms = (date: string) =>
+    Object.fromEntries([...refOf(date).occupied].filter(([, n]) => n).map(([room, n]) => [room, [n, level(room, n)] as [number, string]]));
+  const SHIFT_CHANGE = [iso(4), iso(11)]; // the only nights with an exemption in the file (11/18 D, 11/25 B arrivals not pre-filled)
 
   it('rooms: seed has 147 (all size 4); all 103 rooms of the file are in the seed → nothing auto-added', () => {
     expect(seedR).toHaveLength(147);
@@ -261,41 +288,52 @@ describe('b2. occupancy (PRD §6.2 «Дүүргэлтийн дүрэм») per ni
     expect(autoAdded).toEqual([]);
   });
 
-  it('per night (conservation): Σ room occupancy + on-site without room + merged shift-change pairs == bed-nights (Excel bottom rows)', () => {
-    for (const n of nights) expect([n.date, n.occupancy + n.onsiteNoRoom + n.merged]).toEqual([n.date, excelDay(n.date).bed_night]);
-    // shift-change exemption only on the shift-change nights present in the file: 11/04 A in (D out 11/05),
-    // 11/11 C in (B out 11/12). 11/18 (D in) has no D R1 in the file (D arrivals not pre-filled) → 0.
-    expect(Object.fromEntries(nights.filter((n) => n.merged).map((n) => [n.date.slice(8), n.merged]))).toEqual({ '04': 105, '11': 95 });
-    expect(byDate((n) => n.occupancy)).toEqual({
-      ...Object.fromEntries(['01', '02', '03'].map((d) => [d, 287])), '04': 329,
-      ...Object.fromEntries(['05', '06', '07', '08', '09'].map((d) => [d, 288])), '10': 284, '11': 321,
-      ...Object.fromEntries(['12', '13', '14', '15', '16', '17', '18'].map((d) => [d, 283])),
-      ...Object.fromEntries(['19', '20', '21', '22', '23', '24', '25'].map((d) => [d, 136])),
-      ...Object.fromEntries(['26', '27', '28', '29', '30'].map((d) => [d, 0])),
-    });
+  it('reference conservation: Σ room occupancy + exempt departing + on-site without room == bed-nights (Excel bottom rows)', () => {
+    for (const n of ref) {
+      const sum = [...n.occupied.values()].reduce((a, b) => a + b, 0);
+      expect([n.date, sum + n.exempt + n.noRoom]).toEqual([n.date, excelDay(n.date).bed_night]);
+    }
+    expect(Object.fromEntries(ref.filter((n) => n.exempt).map((n) => [n.date.slice(8), n.exempt]))).toEqual({ '04': EXEMPT_04, '11': EXEMPT_11 });
+    expect(ref.filter((n) => n.exempt).map((n) => n.date)).toEqual(SHIFT_CHANGE);
   });
 
-  // Non-shift-change nights (7/9/10/1, 736:7 on 11/19) were reproduced by an independent raw-xlsx head count (review A09-1b).
-  // 11/04 = 10 and 11/11 = 13 are REGRESSION PINS of nightOccupancy's max-per-pair rule: a literal PRD §6.2 reading (exempt
-  // only the shift leaving by D1 next morning; extended stayers still count) gives 14 / 17 (e.g. 706 on 11/04: 3 D + 4 A R1,
-  // two D stay until 11/12 → 6 people, domain 4). Open question for the user — not a confirmed expectation.
-  it('over-capacity rooms per night (size 4) — real file, exempting shift-change nights', () => {
-    expect(byDate((n) => n.over.length)).toEqual({
-      ...Object.fromEntries(['01', '02', '03'].map((d) => [d, 7])), '04': 10,
-      ...Object.fromEntries(['05', '06', '07', '08', '09', '10'].map((d) => [d, 9])), '11': 13,
+  it('reference: room 706 on 11/04 = 3 D + 4 A R1; one D leaves 11/05 D1, two D stay to 11/12 → 6 (over size 4)', () => {
+    const people = parsed.rows.filter((r) => r.room_no === '706' && BED.has(r.days[iso(4)] ?? ''));
+    expect(people.map((p) => `${p.shift_code}:${p.days[iso(4)]}/${p.days[iso(5)]}`).sort()).toEqual([
+      'A:R1/R', 'A:R1/R', 'A:R1/R', 'A:R1/R', 'D:R/D1', 'D:R/R', 'D:R/R',
+    ]);
+    expect(people.filter((p) => p.shift_code === 'D' && p.days[iso(5)] === 'R').every((p) => p.days[iso(12)] === 'D1')).toBe(true);
+    expect(refOf(iso(4)).occupied.get('706')).toBe(6);
+  });
+
+  it('reference: over-capacity rooms per night (size 4)', () => {
+    expect(Object.fromEntries(ref.map((n) => [n.date.slice(8), overOf(n.occupied).length]))).toEqual({
+      ...Object.fromEntries(['01', '02', '03'].map((d) => [d, 7])), '04': 14,
+      ...Object.fromEntries(['05', '06', '07', '08', '09', '10'].map((d) => [d, 9])), '11': 17,
       ...Object.fromEntries(['12', '13', '14', '15', '16', '17', '18'].map((d) => [d, 10])),
       ...Object.fromEntries(['19', '20', '21', '22', '23', '24', '25'].map((d) => [d, 1])),
       ...Object.fromEntries(['26', '27', '28', '29', '30'].map((d) => [d, 0])),
     });
-    expect(nights.find((n) => n.date === iso(4))!.over).toEqual(OVER_04);
-    expect(nights.find((n) => n.date === iso(11))!.over).toEqual(OVER_11);
-    expect(nights.find((n) => n.date === iso(19))!.over).toEqual(['736:7']);
-    // without the exemption the shift-change nights would flag far more rooms; on other nights the two agree
-    for (const n of nights) {
-      if (n.merged) expect([n.date, n.overNaive.length > n.over.length]).toEqual([n.date, true]);
-      else expect([n.date, n.overNaive]).toEqual([n.date, n.over]);
-    }
-    expect(byDate((n) => n.overNaive.length)).toMatchObject({ '04': OVER_NAIVE_04, '11': OVER_NAIVE_11 });
+    expect(overOf(refOf(iso(4)).occupied)).toEqual(OVER_04);
+    expect(overOf(refOf(iso(11)).occupied)).toEqual(OVER_11);
+    expect(overOf(refOf(iso(19)).occupied)).toEqual(['736:7']);
+  });
+
+  it('domain == reference for every room on every non-shift-change night (occupied + level)', () => {
+    for (const date of DATES.filter((d) => !SHIFT_CHANGE.includes(d))) expect([date, domainNight(date)]).toEqual([date, refRooms(date)]);
+  });
+
+  // L1 fixes occupancy.ts per user decision 2026-12-09 → change it.fails to it
+  it.fails('domain == reference for every room on shift-change night 11/04 (14 over-capacity)', () => {
+    expect(domainNight(iso(4))).toEqual(refRooms(iso(4)));
+  });
+  // L1 fixes occupancy.ts per user decision 2026-12-09 → change it.fails to it
+  it.fails('domain == reference for every room on shift-change night 11/11 (17 over-capacity)', () => {
+    expect(domainNight(iso(11))).toEqual(refRooms(iso(11)));
+  });
+  // L1 fixes occupancy.ts per user decision 2026-12-09 → change it.fails to it
+  it.fails('domain: room 706 on 11/04 = 6 people, хэтэрсэн', () => {
+    expect(domainNight(iso(4))['706']).toEqual([6, 'хэтэрсэн']);
   });
 
   it('pair groups from the room → shifts in the file: A+D 42, B+C 28 rooms (both shifts present), 18 skewed (PRD §6.2)', () => {
@@ -308,8 +346,8 @@ describe('b2. occupancy (PRD §6.2 «Дүүргэлтийн дүрэм») per ni
     const rotating = (room: string) => [...(roomShifts.get(room) ?? [])].filter((c) => groups.has(c));
     const inGroup = (g: string) => fileRooms.filter((r) => !skewed.includes(r) && rotating(r).length && groups.get(rotating(r)[0]) === g);
     const both = (g: string) => inGroup(g).filter((r) => g.split('+').every((c) => roomShifts.get(r)!.has(c)));
-    // Interpretation (unconfirmed, PRD §6.2 only says «A+D 42, B+C 28 өрөө»): 42 / 28 = rooms that hold BOTH paired shifts;
-    // counting rooms with only one of the pair gives 50 / 30. Open question for the user.
+    // Confirmed by the user 2026-12-09: PRD §6.2 «A+D 42, B+C 28 өрөө» = rooms housing BOTH shifts of the pair;
+    // rooms with only one of the pair (8 + 2) are not part of those figures (50 / 30 with them).
     expect({ AD: both('A+D').length, BC: both('B+C').length }).toEqual({ AD: 42, BC: 28 });
     expect({ AD: inGroup('A+D').length, BC: inGroup('B+C').length }).toEqual({ AD: 50, BC: 30 });
     expect(inGroup('A+D').filter((r) => !both('A+D').includes(r)).sort()).toEqual(['101', '102', '816', '834', '902', '909', '910', '911']);
@@ -452,12 +490,14 @@ describe('d. A02-3 import pipeline (worker/api/import → D1)', () => {
   it.todo('re-import after a manual edit (source=гараар) → that day reported as conflict, not overwritten (PRD §3 rule 4)');
 });
 
-/** Regression pins: domain output measured 2026-12-09 from docs/Өрөө бүртгэл.xlsx (room:occupancy after nightOccupancy's
- *  max-per-pair shift-change exemption, size 4) — see the open question above the over-capacity test. */
-const OVER_04 = ['702:5', '729:5', '736:6', '740:5', '741:5', '743:5', '923:6', '924:5', '934:5', '941:6'];
-const OVER_11 = ['705:5', '706:6', '708:5', '710:7', '715:5', '736:7', '740:5', '821:5', '824:7', '927:5', '934:7', '941:5', '945:5'];
-const OVER_NAIVE_04 = 42; // A R1 + D R head count, no exemption
-const OVER_NAIVE_11 = 42;
+/** Reference over-capacity rooms (room:people, size 4) on the shift-change nights, user decision 2026-12-09 (PRD §6.2). */
+const OVER_04 = ['702:5', '706:6', '708:5', '710:7', '729:5', '736:6', '740:5', '743:5', '821:5', '824:5', '901:5', '924:5', '934:7', '941:5'];
+const OVER_11 = [
+  '705:5', '706:6', '708:5', '710:7', '725:5', '728:5', '730:5', '734:5', '736:7', '743:5', '821:5', '824:6', '915:5', '916:5', '934:7', '941:5', '945:5',
+];
+/** People exempted (departing shift leaving by D1 next morning, in a room with an arrival): 11/04 D (+ C), 11/11 B (+ D overtime). */
+const EXEMPT_04 = 117;
+const EXEMPT_11 = 106;
 /** skewedRoomWarnings on the file (PRD §6.2 «хазайсан 18 өрөө») */
 /** (824/826 are the new-hire rooms — mixed shifts there are expected but still warned) */
 const SKEWED_ROOMS = ['105', '707', '725', '735', '741', '742', '821', '824', '826', '901', '904', '905', '907', '922', '923', '929', '941', '945'];

@@ -1,4 +1,4 @@
-import { dailySummary, type CodeFlags } from '../../src/domain/rules';
+import { dailySummary, nightOccupancy, occupancyLevel, type CodeFlags, type Occupant, type PairedSchedule } from '../../src/domain/rules';
 
 // Plug-in points for work that is not merged yet. The reconcile tests keep `it.todo` placeholders until an
 // implementation is registered here; at that point the todos become real assertions against the same fixtures.
@@ -56,13 +56,19 @@ export interface RulesAdapter {
     stays: ReadonlyArray<{ date: string; code: string; room_no?: string | null }>,
     stayCodes: readonly CodeFlags[],
   ): Record<string, DailyRuleTotals>;
+  /** One room, one night (PRD §6.2): people counted against the room size + the colour level. */
+  roomNight(
+    room: { room_size: number; under_repair: 0 | 1 },
+    occupants: readonly Occupant[],
+    schedules: readonly PairedSchedule[],
+    date: string,
+  ): { occupied: number; level: string };
 }
 
 /** Register implementations here once A02-3 is merged (null = not available → tests stay todo). */
 export const importPipeline: ImportPipeline | null = null;
 
-/** A03-2 (merged): src/domain/rules dailySummary over the stays' own date span. Occupancy needs rooms + schedules,
- *  so it is asserted directly against nightOccupancy in the reconcile test, not through this adapter. */
+/** A03-2 (merged): src/domain/rules dailySummary over the stays' own date span; occupancy = nightOccupancy + occupancyLevel. */
 export const rulesAdapter: RulesAdapter = {
   dailyTotals(stays, stayCodes) {
     if (stays.length === 0) return {};
@@ -71,5 +77,9 @@ export const rulesAdapter: RulesAdapter = {
     return Object.fromEntries(
       sum.days.map((d) => [d.date, { breakfast: d.breakfast, lunch: d.lunch, dinner: d.dinner, bed_night: d.bed_nights }]),
     );
+  },
+  roomNight(room, occupants, schedules, date) {
+    const occupied = nightOccupancy(occupants, schedules, date);
+    return { occupied, level: occupancyLevel(room, occupied) };
   },
 };

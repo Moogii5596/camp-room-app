@@ -26,6 +26,8 @@ export interface AuthEnv {
   TURNSTILE_SECRET?: string;
   /** Нийтэд ил (wrangler.toml [vars] эсвэл .dev.vars). */
   TURNSTILE_SITE_KEY?: string;
+  /** '1' = нийтийн хаяг дээр Cloudflare-ийн тест Turnstile түлхүүрийг зөвшөөрнө (зөвхөн түр туршилтад; анхдагч унтраалттай). */
+  TURNSTILE_ALLOW_TEST?: string;
 }
 
 export interface AuthDeps {
@@ -113,7 +115,7 @@ const login = async (request: Request, env: AuthEnv, deps: AuthDeps): Promise<Re
   if (!env.AUTH_HASH || !env.SESSION_SECRET || !env.TURNSTILE_SECRET) return authError('internal', 500);
   const url = new URL(request.url);
   // Тест secret (үргэлж давна) нийтийн https домэйн дээр → тохиргооны алдаа, нэвтрүүлэхгүй
-  if (url.protocol === 'https:' && !isLocalHost(url) && isTestTurnstileSecret(env.TURNSTILE_SECRET)) {
+  if (url.protocol === 'https:' && !isLocalHost(url) && isTestTurnstileSecret(env.TURNSTILE_SECRET) && env.TURNSTILE_ALLOW_TEST !== '1') {
     console.error('TURNSTILE_SECRET is a Cloudflare test key on a public host');
     return authError('internal', 500);
   }

@@ -29,4 +29,7 @@ migrations_dir = "migrations"
 # Нууц биш. Одоо Cloudflare-ийн тест түлхүүр (үргэлж давна) — prod-д бодит site key-ээр солино (зөвшөөрөлтэй).
 [vars]
 TURNSTILE_SITE_KEY = "1x00000000000000000000AA"
+# 2026-12-09 нэг өдрийн туршилт: тест Turnstile түлхүүрийг workers.dev дээр зөвшөөрнө (хэрэглэгч хүссэн).
+# Байнгын хэрэглээнд: бодит Turnstile widget үүсгэж site key + TURNSTILE_SECRET-ийг солиод энэ мөрийг "0" болгоно.
+TURNSTILE_ALLOW_TEST = "1"
 # Secret (wrangler secret put / worker/.dev.vars): AUTH_HASH, SESSION_SECRET, TURNSTILE_SECRET

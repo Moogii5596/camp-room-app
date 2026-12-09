@@ -114,3 +114,34 @@ export const q = {
     throw invalid(`${k}: true/false.`);
   },
 };
+
+// ── Body уншилт ──
+
+/**
+ * Body-г stream-ээр уншиж, `maxBytes`-ээс хэтэрмэгц зогсооно (chunked / content-length-гүй үед ч санах ой хязгаартай).
+ * Буцаах: байтууд, эсвэл хэтэрсэн бол `null` (дуудагч 413 буцаана). Body алга → хоосон.
+ */
+export async function readBodyCapped(request: Request, maxBytes: number): Promise<Uint8Array | null> {
+  if (!request.body) return new Uint8Array(0);
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  if (chunks.length === 1) return chunks[0];
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.byteLength;
+  }
+  return out;
+}

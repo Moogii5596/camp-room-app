@@ -1,5 +1,6 @@
 // Нэвтрэлт (A01-2, PRD §4.1): /api/auth/*, session шалгалт, Origin шалгалт, noindex толгой.
 import type { AuthErrorBody, AuthErrorCode, LoginRequest, LoginResponse, LogoutResponse, MeResponse } from '../../../src/domain/types/auth';
+import { readBodyCapped } from '../api/http';
 import { verifyCredentials } from './crypto';
 import { type AttemptStore, d1AttemptStore, lockedFor, recordAttempt } from './rateLimit';
 import {
@@ -108,8 +109,6 @@ export const sessionExpiry = async (request: Request, env: AuthEnv, now: number,
   return (await sessionsOf(env, deps).exists(s.id, now)) ? s.exp : null;
 };
 
-const byteLength = (s: string) => new TextEncoder().encode(s).byteLength;
-
 const login = async (request: Request, env: AuthEnv, deps: AuthDeps): Promise<Response> => {
   if (!env.AUTH_HASH || !env.SESSION_SECRET || !env.TURNSTILE_SECRET) return authError('internal', 500);
   const url = new URL(request.url);
@@ -133,9 +132,9 @@ const login = async (request: Request, env: AuthEnv, deps: AuthDeps): Promise<Re
 
   let body: Partial<LoginRequest>;
   try {
-    const text = await request.text();
-    if (byteLength(text) > LOGIN_MAX_BYTES) return authError('too_large', 413);
-    body = JSON.parse(text) as Partial<LoginRequest>;
+    const buf = await readBodyCapped(request, LOGIN_MAX_BYTES);
+    if (!buf) return authError('too_large', 413);
+    body = JSON.parse(new TextDecoder().decode(buf)) as Partial<LoginRequest>;
   } catch {
     return authError('validation', 400);
   }

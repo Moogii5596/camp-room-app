@@ -7,9 +7,11 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import type { LoginRequest } from '@/domain/types/auth';
 
 import { clearOfflineData } from '@/offline/offline-client';
+import { defaultIsOnline } from '@/offline/read-cache';
 
 import { API_MOCK, api, onUnauthorized } from './client';
 import { ApiError } from './errors';
+import { performLogout } from './logout';
 
 type AuthStatus = 'loading' | 'signed_in' | 'signed_out';
 
@@ -83,15 +85,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setStatus('signed_in');
   }, []);
 
-  /** Session-г серверт устгаж, төхөөрөмж дээрх офлайн өгөгдлийг (кэш, дараалал, зөрчил) цэвэрлэнэ. */
+  /**
+   * Session-г серверт устгаж, төхөөрөмж дээрх офлайн өгөгдлийг (кэш, дараалал, зөрчил) цэвэрлэнэ.
+   * Сүлжээгүй бол `LogoutOfflineError` — юу ч цэвэрлэхгүй, нэвтэрсэн хэвээр (cookie серверт хүчинтэй).
+   */
   const logout = useCallback(async () => {
-    try {
-      await api('POST /api/auth/logout');
-    } finally {
-      await clearOfflineData().catch((e) => console.warn('Офлайн өгөгдөл цэвэрлэж чадсангүй', e));
-      rememberSignedIn(false);
-      setStatus('signed_out');
-    }
+    await performLogout({ isOnline: defaultIsOnline, post: () => api('POST /api/auth/logout'), clear: () => clearOfflineData() });
+    rememberSignedIn(false);
+    setStatus('signed_out');
   }, []);
 
   const value = useMemo(() => ({ status, turnstileSiteKey, error, login, logout, refresh }), [status, turnstileSiteKey, error, login, logout, refresh]);

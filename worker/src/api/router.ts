@@ -1,7 +1,7 @@
 // Энгийн router: `'METHOD /api/зам/:param'` → handler. `dispatch` нь /api/sync-д дотоод дуудлагад ч ашиглагдана.
 import type { ApiRoute } from '../../../src/domain/types/api';
 import type { Env } from '../index';
-import { errorResponse, invalid, json } from './http';
+import { errorResponse, invalid, json, readBodyCapped } from './http';
 
 export interface Ctx {
   env: Env;
@@ -103,8 +103,8 @@ export class Router {
     if (Number(request.headers.get('content-length') ?? 0) > max) return tooLarge();
     let text = '';
     if (request.body) {
-      const buf = await request.arrayBuffer();
-      if (buf.byteLength > max) return tooLarge();
+      const buf = await readBodyCapped(request, max);
+      if (!buf) return tooLarge();
       if (buf.byteLength > 0 && !(request.headers.get('content-type') ?? '').toLowerCase().startsWith('application/json')) {
         return json({ error: { code: 'validation', message: 'Хүсэлт JSON (content-type: application/json) байх ёстой.' } }, 415);
       }

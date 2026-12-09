@@ -3,6 +3,7 @@
 // унших (цөөн batch), шалгах, Tx-ээр нэг db.batch()-аар бичих.
 import {
   nightOccupancy,
+  overtimeLeaveDay,
   overtimeWindow,
   planDrivers,
   planOvertimeDecision,
@@ -26,8 +27,8 @@ import type {
   WriteResult,
 } from '../../../src/domain/types/api';
 import type { EmployeeRow, IsoDate, NewEmployee, RoomRow, ShiftScheduleRow, StayRow } from '../../../src/domain/types/db';
-import { driverTypeDto, employeeDto, type DriverTypeWithId } from './data';
-import { deviceOf, invalid, q, reqDate, reqInt } from './http';
+import { driverTypeDto, employeeDto, employeeLabel, type DriverTypeWithId } from './data';
+import { ConflictError, deviceOf, invalid, q, reqDate, reqInt } from './http';
 import type { RouteDef } from './router';
 import { chunkJson, stayOpsToWrites, Tx, type StayWrite } from './write';
 
@@ -37,6 +38,8 @@ const RANGE_AFTER = 60;
 /** Самбарт сунгалтыг хайх хугацаа (shift_changes overtime) */
 const OVERTIME_LOOKBACK = 60;
 const MAX_DECISIONS = 500;
+/** Гараар заасан сунгалтын дээд хугацаа (until ≤ өнөөдөр + 35) */
+const MAX_EXTEND_DAYS = 35;
 const MAX_DRIVERS_PER_TYPE = 50;
 /** Жолоочийн ээлжийн код (shift_codes-д байх ёстой; PRD §3 «Автобусны жолооч») */
 const BUS_SHIFT_CODE = 'BUS';
@@ -68,6 +71,7 @@ function parseDecisions(v: unknown, today: IsoDate): Decision[] {
   if (!Array.isArray(v) || !v.length) throw invalid('decisions: дор хаяж нэг шийдвэр өгнө үү.');
   if (v.length > MAX_DECISIONS) throw invalid(`decisions: ${MAX_DECISIONS}-аас ихгүй.`);
   const seen = new Set<number>();
+  const maxUntil = addDays(today, MAX_EXTEND_DAYS);
   return v.map((d, i) => {
     if (!isObj(d)) throw invalid(`decisions[${i}]: объект байх ёстой.`);
     const employee_id = reqInt(d.employee_id, `decisions[${i}].employee_id`, 1);
@@ -79,64 +83,89 @@ function parseDecisions(v: unknown, today: IsoDate): Decision[] {
       if (d.decision !== 'extend') throw invalid(`decisions[${i}].until: зөвхөн сунгахад (extend).`);
       until = reqDate(d.until, `decisions[${i}].until`);
       if (until < today) throw invalid(`decisions[${i}].until: ${until} нь өнөөдрөөс (${today}) өмнө байна.`);
+      if (until > maxUntil) throw invalid(`decisions[${i}].until: ${MAX_EXTEND_DAYS} хоногоос ихгүй (${maxUntil} хүртэл).`);
     }
     return { employee_id, decision: d.decision, until };
   });
 }
 
+/**
+ * Сунгах / буух шийдвэр (шийдвэрийн өдөр = ubToday()). Ажилтан өнөөдөр эсвэл өчигдөр кемпт (R, R1–R3) байх ёстой —
+ * эс бөгөөс бүх хүсэлт 400. extend: planOvertimeDecision (өнөөдөр «ээлж солилцоо», R/D1 «автомат») + shift_changes
+ * 'overtime' (дараагийн импорт дахин асууна). leave: D1 = overtimeLeaveDay (сунгалтын төлөвлөсөн явах өдрийг хадгална,
+ * байхгүй бол маргааш) + shift_changes 'out'. Апп-ын шийдвэр тул shift_changes.import_id = NULL.
+ */
 async function overtimeDecisions(db: D1Database, body: Partial<OvertimeDecisionsRequest>) {
   const device = deviceOf(body);
   const today = ubToday();
   const decisions = parseDecisions(body.decisions, today);
   const ids = JSON.stringify(decisions.map((d) => d.employee_id));
-  const [schedR, empR, staysR, impR, idR] = await db.batch([
+  const yesterday = addDays(today, -1);
+  // until ≤ today+35 < RANGE_AFTER → сунгалтын бүх өдөр (+ D1) уншсан хүрээнд (гараар зассан өдрийг харна)
+  const [schedR, empR, staysR, idR] = await db.batch([
     db.prepare('SELECT * FROM shift_schedule ORDER BY anchor_in_date'),
-    db.prepare('SELECT id, shift_code FROM employees WHERE id IN (SELECT value FROM json_each(?1))').bind(ids),
+    db.prepare('SELECT id, surname, name, shift_code FROM employees WHERE id IN (SELECT value FROM json_each(?1))').bind(ids),
     db
       .prepare(`SELECT ${STAY_COLS} FROM stays WHERE employee_id IN (SELECT value FROM json_each(?1)) AND date BETWEEN ?2 AND ?3`)
       .bind(ids, addDays(today, -RANGE_BEFORE), addDays(today, RANGE_AFTER)),
-    db.prepare("SELECT max(id) AS id FROM imports WHERE file_kind = 'shift_change'"),
     db.prepare(`SELECT ${NEXT_ID_SQL('shift_changes')} AS id`),
   ]);
   const schedules = rows<ShiftScheduleRow>(schedR);
-  const emps = new Map(rows<Pick<EmployeeRow, 'id' | 'shift_code'>>(empR).map((e) => [e.id, e]));
+  const emps = new Map(rows<Pick<EmployeeRow, 'id' | 'surname' | 'name' | 'shift_code'>>(empR).map((e) => [e.id, e]));
   const missing = decisions.filter((d) => !emps.has(d.employee_id)).map((d) => d.employee_id);
   if (missing.length) throw invalid(`Ажилтан олдсонгүй: ${missing.map((id) => `#${id}`).join(', ')}.`);
   const staysBy = groupStays(rows<StayDay>(staysR));
-  const import_id = rows<{ id: number | null }>(impR)[0]?.id ?? null;
+  const notOnsite = decisions.filter(
+    (d) => !(staysBy.get(d.employee_id) ?? []).some((s) => (s.date === today || s.date === yesterday) && isOnsiteCode(s.code)),
+  );
+  if (notOnsite.length)
+    throw invalid(
+      `Өнөөдөр/өчигдөр кемпт бүртгэлгүй ажилтан: ${notOnsite.map((d) => employeeLabel({ emp_code: null, ...emps.get(d.employee_id)! })).join(', ')}.`,
+      { employee_ids: notOnsite.map((d) => d.employee_id) },
+    );
   let nextSc = rows<{ id: number }>(idR)[0].id;
 
   const tx = new Tx(db, { device, source: 'app' });
   const writes: StayWrite[] = [];
   let skipped = 0;
-  const events: Array<{ id: number; date: IsoDate; kind: 'overtime' | 'out'; employee_id: number; shift_code: string | null; note: string; import_id: number | null }> = [];
+  const events: Array<{ id: number; date: IsoDate; kind: 'overtime' | 'out'; employee_id: number; shift_code: string | null; note: string; import_id: null }> = [];
   for (const d of decisions) {
-    // Хэрэглэгч апп дээр шийдсэн → шийдвэрийн өдөр «ээлж солилцоо», бөглөсөн R / төлөвлөсөн D1 «автомат»;
-    // гараар зассан өдрийг дарахгүй (StayPlanner), алгассаныг тоолно.
-    const plan = planOvertimeDecision(staysBy.get(d.employee_id) ?? [], {
-      decision: d.decision,
-      date: today,
-      until: d.until,
-      schedules,
-      source: SHIFT_CHANGE_SOURCE,
-    });
+    const stays = staysBy.get(d.employee_id) ?? [];
+    const date = d.decision === 'leave' ? overtimeLeaveDay(stays, today) : today;
+    // шийдвэрийн өдөр «ээлж солилцоо», бөглөсөн R / төлөвлөсөн D1 «автомат»; гараар зассан өдрийг дарахгүй, тоолно
+    const plan = planOvertimeDecision(stays, { decision: d.decision, date, until: d.until, schedules, source: SHIFT_CHANGE_SOURCE });
     skipped += plan.skipped.length;
     writes.push(...stayOpsToWrites(d.employee_id, plan.ops));
-    // extend → дараагийн ээлж солилцооны импорт дахин асууна (previousOvertime); leave → явалтын бүртгэл
     events.push({
       id: nextSc++,
-      date: today,
+      date,
       kind: d.decision === 'extend' ? 'overtime' : 'out',
       employee_id: d.employee_id,
       shift_code: emps.get(d.employee_id)!.shift_code,
       note: d.decision === 'extend' ? 'OVERTIME' : 'D1',
-      import_id,
+      import_id: null,
     });
   }
   insertShiftChanges(tx, events);
-  tx.stays(writes, 'per_day');
+  tx.stays(writes, 'per_day', undefined, true);
   const { change_ids, updated_at } = await tx.commit();
   return { ok: true, change_ids, updated_at, skipped_days: skipped } satisfies WriteResult & { skipped_days: number };
+}
+
+/** Explicit id (employees / shift_changes) зэрэг бичилттэй давхцвал нэг удаа дахин уншиж оролдоно (imports.ts-тэй ижил). */
+async function withIdRetry<T>(run: () => Promise<T>): Promise<T> {
+  const isIdRace = (e: unknown) => /UNIQUE constraint failed|PRIMARY KEY/i.test(String((e as Error)?.message ?? e));
+  try {
+    return await run();
+  } catch (e) {
+    if (!isIdRace(e)) throw e;
+  }
+  try {
+    return await run();
+  } catch (e) {
+    if (isIdRace(e)) throw new ConflictError([], 'Өөр бичилт зэрэг хийгдэж байна — дахин оролдоно уу.');
+    throw e;
+  }
 }
 
 function insertShiftChanges(
@@ -235,7 +264,8 @@ async function drivers(db: D1Database, body: Partial<DriversRequest>) {
     skipped += p.skipped.length;
     writes.push(...stayOpsToWrites(ref.employee_id ?? keyToId.get(ref.new_key!)!, p.ops));
   }
-  tx.stays(writes, 'per_day');
+  for (const r of plan.removals) writes.push(...stayOpsToWrites(r.employee_id, r.plan.ops));
+  tx.stays(writes, 'per_day', undefined, true);
   const { change_ids, updated_at } = await tx.commit();
   return { ok: true, change_ids, updated_at, skipped_days: skipped } satisfies WriteResult & { skipped_days: number };
 }
@@ -349,6 +379,7 @@ async function shiftDay(db: D1Database, date: IsoDate): Promise<ShiftDayResponse
   const freed_rooms = rows<Pick<RoomRow, 'room_no' | 'room_size' | 'active'>>(roomR)
     .filter((r) => r.active && (occTom.get(r.room_no) ?? 0) < (occToday.get(r.room_no) ?? 0))
     .map((r) => ({ room_no: r.room_no, free_beds: Math.max(0, r.room_size - (occTom.get(r.room_no) ?? 0)) }))
+    .filter((r) => r.free_beds > 0)
     .sort((a, b) => a.room_no.localeCompare(b.room_no, 'en', { numeric: true }));
 
   return {
@@ -365,11 +396,17 @@ async function shiftDay(db: D1Database, date: IsoDate): Promise<ShiftDayResponse
 export const routes: RouteDef[] = [
   {
     route: 'POST /api/import/overtime-decisions',
-    handler: async (ctx) => overtimeDecisions(ctx.db, await ctx.body<Partial<OvertimeDecisionsRequest>>()),
+    handler: async (ctx) => {
+      const body = await ctx.body<Partial<OvertimeDecisionsRequest>>();
+      return withIdRetry(() => overtimeDecisions(ctx.db, body));
+    },
   },
   {
     route: 'POST /api/import/drivers',
-    handler: async (ctx) => drivers(ctx.db, await ctx.body<Partial<DriversRequest>>()),
+    handler: async (ctx) => {
+      const body = await ctx.body<Partial<DriversRequest>>();
+      return withIdRetry(() => drivers(ctx.db, body));
+    },
   },
   {
     route: 'GET /api/shift-day',

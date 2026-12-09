@@ -9,6 +9,7 @@ import {
   dailySummary,
   nightOccupancy,
   occupancyLevel,
+  overtimeLeaveDay,
   overtimeWindow,
   pairGroups,
   planDrivers,
@@ -419,5 +420,65 @@ describe('жолооч (PRD §3)', () => {
     expect(p.per_employee[1].ref).toEqual({ employee_id: null, new_key: 'UB:2' });
     expect(p.new_employees.map((e) => e.employee.name)).toEqual(['УБ жолооч 2']);
     expect(p.reactivate_ids).toEqual([]);
+  });
+});
+
+describe('overtime: буух өдөр', () => {
+  const s = (date: string, code: string, source: DayStay['source'] = 'автомат', planned: 0 | 1 = 1): DayStay => ({
+    date,
+    code,
+    source,
+    planned,
+    room_no: '101',
+    raw_room: null,
+  });
+  it('төлөвлөсөн D1 хадгална, байхгүй бол маргааш', () => {
+    const stays = [s('2026-11-12', 'R', 'ээлж солилцоо', 0), s('2026-11-13', 'R'), s('2026-11-14', 'R'), s('2026-11-15', 'D1')];
+    expect(overtimeLeaveDay(stays, '2026-11-13')).toBe('2026-11-15');
+    expect(overtimeLeaveDay(stays.slice(0, 3), '2026-11-13')).toBe('2026-11-14');
+    expect(overtimeLeaveDay([], '2026-11-13')).toBe('2026-11-14');
+    const after = applyOps(stays, planOvertimeDecision(stays, { decision: 'leave', date: '2026-11-15', schedules: SCHEDULES, source: 'ээлж солилцоо' }).ops);
+    expect(after.at(-1)).toMatchObject({ date: '2026-11-15', code: 'D1', source: 'ээлж солилцоо' });
+    expect(after).toHaveLength(4);
+  });
+});
+
+describe('жолооч: ирцийн нэртэй дахин ашиглах, тоо багасгах', () => {
+  const driverTypes = [{ code: 'UB', label: 'УБ жолооч', room_no: '912', name_base: 'УБ жолооч', active: 1 as const }];
+  const day = (employee_id: number, date: string, code: string, source: DayStay['source'] = 'ээлж солилцоо') => ({
+    employee_id,
+    date,
+    code,
+    source,
+    planned: 0 as const,
+    room_no: '912',
+    raw_room: null,
+  });
+  const existing = [
+    { id: 11, name: 'Автобус 2', surname: null, shift_code: 'BUS', active: 1 as const },
+    { id: 10, name: 'Автобус 1', surname: null, shift_code: 'BUS', active: 1 as const },
+    { id: 12, name: 'Автобус 3', surname: null, shift_code: 'BUS', active: 1 as const },
+  ];
+  it('сүүлийн өрөө = төрлийн өрөө бол нэрээр эрэмбэлж ашиглана', () => {
+    const p = planDrivers({
+      date: '2026-11-11',
+      driverTypes,
+      counts: [{ code: 'UB', count: 2 }],
+      existing,
+      stays: [day(10, '2026-11-04', 'R1', 'импорт'), day(11, '2026-11-04', 'R1', 'импорт')],
+      busShiftCode: 'BUS',
+    });
+    expect(p.new_employees).toEqual([]);
+    expect(p.per_employee.map((e) => e.ref.employee_id)).toEqual([10, 11]);
+    expect(p.removals).toEqual([]);
+  });
+  it('тоо багассан: илүү жолоочийн R1/D1-ийг устгана (гараар зассаныг биш)', () => {
+    const stays = [10, 11, 12].flatMap((id) => [day(id, '2026-11-11', 'R1'), day(id, '2026-11-12', 'D1')]);
+    stays[5] = day(12, '2026-11-12', 'D1', 'гараар');
+    const p = planDrivers({ date: '2026-11-11', driverTypes, counts: [{ code: 'UB', count: 1 }], existing, stays, busShiftCode: 'BUS' });
+    expect(p.per_employee).toEqual([{ ref: { employee_id: 10, new_key: null }, plan: { ops: [], skipped: [] } }]);
+    expect(p.removals.map((r) => [r.employee_id, r.plan.ops.map((o) => [o.kind, o.date])])).toEqual([
+      [11, [['delete', '2026-11-11'], ['delete', '2026-11-12']]],
+    ]);
   });
 });

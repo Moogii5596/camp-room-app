@@ -1,6 +1,6 @@
 ---
 project: camp-room-app
-standard: v1
+standard: v2
 title: Camp room app (Expo)
 phase: "Прототип — төхөөрөмж дээрх (офлайн) өрөө хуваарилалт"
 health: yellow

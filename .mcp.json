@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "gobiverse": {
+      "type": "http",
+      "url": "https://admin.gobiverse.com/api/mcp",
+      "headers": {
+        "Authorization": "Bearer ${GOBIVERSE_AGENT_TOKEN:-set-by-proxy}"
+      }
+    }
+  }
+}
